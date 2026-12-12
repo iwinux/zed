@@ -17,8 +17,11 @@ This is `iwinux/zed`, a fork of `zed-industries/zed` that aims to be a lean, cap
 ## Dev environment traps
 
 * The dev host is headless Linux, using the repo's Nix dev shell through a local, gitignored `.envrc`. The GUI can't run here; the user does GUI checks on a macOS host.
-* The dev shell sets `CC=clang` but links Rust through gcc. Crates that add clang-only flags when `CC` is exactly `clang` then fail to link (e.g. `alloca`: `undefined symbol: c_with_alloca`). `.envrc` sets `CC` to clang's full path to avoid this; if this error comes back, check `CC` before anything else.
-* Every command runs through direnv. After an upstream merge that changes `flake.nix`, `flake.lock`, `nix/` or `rust-toolchain.toml`, the next command re-evaluates the dev shell and can spend many minutes in Nix builds: run it with a long timeout. After editing `.envrc`, run `direnv allow <repo>` from outside the repo, because direnv blocks every command inside it until then.
+* Rust links through gcc even though the stdenv is clang. Crates that add clang-only flags when `CC` is exactly `clang` then fail to link (e.g. `alloca`: `undefined symbol: c_with_alloca`), so the dev shell's `shellHook` sets `CC` to clang's full path. If this error comes back, check `CC` first.
+* The dev shell (`nix/modules/devshells.nix`) is trimmed so loading it never compiles Zed or its dependencies. Don't add anything built from this repo's sources (crane packages, `docs-preprocessor`): those depend on the commit and get rebuilt on every commit.
+* Every command runs through direnv. After editing `.envrc`, run `direnv allow <repo>` from outside the repo, because direnv blocks every command inside it until then. The local `.envrc` loads nix-direnv explicitly (Zellij panes lack `DIRENV_CONFIG`, which otherwise drops to direnv's uncached `use flake`) and sets `TMPDIR` to disk, because `/tmp` is RAM-backed.
+* Never run a full Nix garbage collection on this host. Delete specific store paths after showing the user the list.
+* Cargo 1.100 uses a new `target/` layout: build-script output is in `target/debug/build/<crate>/<hash>/`, not `target/debug/build/<crate>-<hash>/`. Old-layout directories are stale.
 * Not available on this host, so their tests are expected to fail: PostgreSQL (collab integration tests), `bwrap` (sandbox tests), wasi-sdk (extension builds; `script/download-wasi-sdk` fetches it).
 
 # Rust coding guidelines
