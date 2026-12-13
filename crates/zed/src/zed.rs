@@ -1,4 +1,6 @@
 mod app_menus;
+#[cfg(test)]
+mod bundled_keymap_tests;
 pub mod edit_prediction_registry;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
