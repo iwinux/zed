@@ -17989,7 +17989,6 @@ dependencies = [
  "ashpd",
  "askpass",
  "assets",
- "auto_update",
  "auto_update_ui",
  "breadcrumbs",
  "call_hierarchy",
