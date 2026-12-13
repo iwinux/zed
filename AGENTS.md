@@ -5,7 +5,7 @@ This is `iwinux/zed`, a fork of `zed-industries/zed` that aims to be a lean, cap
 * Remotes: `origin` is the fork, `upstream` is Zed. Never push to `upstream` or open PRs/issues against `zed-industries/zed`; `upstream` has its push URL disabled on purpose.
 * Out of scope, being removed: all AI features except edit prediction (agent, assistant, chat/model providers, MCP/context servers, skills), all collaboration (calls, channels, sharing, LiveKit/WebRTC/audio), and `settings_ui` (settings are edited as JSON). Edit prediction stays, along with the crates it needs (listed in the removal-analysis note). Never add a new dependency on a removed crate, and don't add features or UI the user didn't ask for.
 * Keep upstream merges cheap: every line touched in code that stays is a future merge conflict. Prefer deleting whole crates/files and small, surgical edits; don't reformat, rename or reorganize upstream code you don't need to change.
-* Sync with upstream by merging `upstream/main` into `main`. Never rebase or force-push `main`.
+* The fork tracks Zed's stable releases, not `upstream/main`. Sync by merging the newest stable tag (`vX.Y.Z`, never `-pre`) into `main`. Never rebase or force-push `main`.
 
 ## Fork docs
 
