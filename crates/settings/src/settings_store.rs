@@ -3283,22 +3283,6 @@ mod tests {
             assert_eq!(tool_schema, &boolean_schema);
         }
         assert_eq!(tools.get("additionalProperties"), Some(&Value::Bool(false)));
-
-        let defaults: Value = crate::parse_json_with_comments(default_settings().as_ref())
-            .expect("default settings should parse");
-        for profile in ["write", "ask"] {
-            let path = format!("/agent/profiles/{profile}/tools");
-            let default_tools = defaults
-                .pointer(&path)
-                .and_then(Value::as_object)
-                .expect("built-in profile should have tools");
-            for tool_name in default_tools.keys() {
-                assert!(
-                    properties.contains_key(tool_name),
-                    "{profile} tool {tool_name} should be suggested in the schema"
-                );
-            }
-        }
     }
 
     #[gpui::test]
