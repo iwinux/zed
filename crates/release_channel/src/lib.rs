@@ -236,10 +236,10 @@ impl ReleaseChannel {
             // Used as the Wayland application ID and X11 WM_CLASS.
             // Must also match the macOS bundle identifier.
             match self {
-                ReleaseChannel::Dev => "dev.zed.Zed-Dev",
-                ReleaseChannel::Nightly => "dev.zed.Zed-Nightly",
-                ReleaseChannel::Preview => "dev.zed.Zed-Preview",
-                ReleaseChannel::Stable => "dev.zed.Zed",
+                ReleaseChannel::Dev => "moe.limbo.zed-slim-dev",
+                ReleaseChannel::Nightly => "moe.limbo.zed-slim-nightly",
+                ReleaseChannel::Preview => "moe.limbo.zed-slim-preview",
+                ReleaseChannel::Stable => "moe.limbo.zed-slim",
             }
         }
     }
