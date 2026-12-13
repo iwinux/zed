@@ -253,16 +253,11 @@ pub fn init(cx: &mut App) {
             );
         });
     })
-    .on_action(|_: &OpenSettingsFile, cx| {
-        with_active_or_new_workspace(cx, |_, window, cx| {
-            open_settings_file(
-                paths::settings_file(),
-                || settings::initial_user_settings_content().as_ref().into(),
-                window,
-                cx,
-            );
-        });
-    })
+    .on_action(|_: &OpenSettingsFile, cx| open_user_settings_file(cx))
+    // The fork has no settings UI: these actions open the settings files instead.
+    .on_action(|_: &zed_actions::OpenSettings, cx| open_user_settings_file(cx))
+    .on_action(|_: &zed_actions::OpenSettingsAt, cx| open_user_settings_file(cx))
+    .on_action(|_: &zed_actions::OpenSettingsPage, cx| open_user_settings_file(cx))
     .on_action(|_: &OpenAccountSettings, cx| {
         with_active_or_new_workspace(cx, |_, _, cx| {
             cx.open_url(&zed_urls::account_url(cx));
@@ -1303,6 +1298,11 @@ fn register_actions(
             );
         })
         .register_action(open_project_settings_file)
+        .register_action(
+            |workspace, _: &zed_actions::OpenProjectSettings, window, cx| {
+                open_project_settings_file(workspace, &OpenProjectSettingsFile, window, cx);
+            },
+        )
         .register_action(open_project_tasks_file)
         .register_action(open_worktree_setup_tasks_file)
         .register_action(open_project_debug_tasks_file)
@@ -2467,6 +2467,17 @@ pub fn open_new_ssh_project_from_project(
         .await
         .map(|_| ())
     })
+}
+
+fn open_user_settings_file(cx: &mut App) {
+    with_active_or_new_workspace(cx, |_, window, cx| {
+        open_settings_file(
+            paths::settings_file(),
+            || settings::initial_user_settings_content().as_ref().into(),
+            window,
+            cx,
+        );
+    });
 }
 
 fn open_project_settings_file(
