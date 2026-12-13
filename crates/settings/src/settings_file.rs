@@ -169,6 +169,12 @@ pub fn test_settings() -> &'static str {
             serde_json::json!({ "agent": { "enabled": true } }),
             &mut value,
         );
+        // The fork turns telemetry off by default. Tests keep upstream's default so that the
+        // telemetry code stays covered.
+        util::merge_non_null_json_value_into(
+            serde_json::json!({ "telemetry": { "diagnostics": true, "metrics": true } }),
+            &mut value,
+        );
         value.as_object_mut().unwrap().remove("languages");
         serde_json::to_string(&value).unwrap()
     });
