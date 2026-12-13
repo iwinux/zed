@@ -33,34 +33,9 @@ REMOVED = {
     "settings_profile_selector", "settings_ui",
 }
 
-# (kept crate, removed crate) -> dependency kinds, as found at v1.32.0.
-PENDING_EDGES = {
-    ("benchmarks", "agent"): {"dev"},
-    ("benchmarks", "agent_settings"): {"dev"},
-    ("benchmarks", "prompt_store"): {"dev"},
-    ("diagnostics", "agent_settings"): {"normal"},
-    ("git_ui", "agent_settings"): {"normal"},
-    ("git_ui", "language_model_selector"): {"normal"},
-    ("git_ui", "prompt_store"): {"normal"},
-    ("project", "context_server"): {"dev", "normal"},
-    ("remote_server", "acp_thread"): {"dev"},
-    ("remote_server", "agent"): {"dev"},
-    ("remote_server", "agent_servers"): {"dev"},
-    ("remote_server", "agent_skills"): {"normal"},
-    ("title_bar", "agent_settings"): {"normal"},
-    ("workspace", "agent_settings"): {"normal"},
-    ("zed", "acp_thread"): {"normal"},
-    ("zed", "acp_tools"): {"normal"},
-    ("zed", "agent"): {"normal"},
-    ("zed", "agent_settings"): {"normal"},
-    ("zed", "agent_ui"): {"dev", "normal"},
-    ("zed", "language_models"): {"normal"},
-    ("zed", "language_onboarding"): {"normal"},
-    ("zed", "prompt_store"): {"normal"},
-    ("zed", "sidebar"): {"normal"},
-    ("zed", "web_search"): {"normal"},
-    ("zed", "web_search_providers"): {"normal"},
-}
+# (kept crate, removed crate) -> dependency kinds. Empty since the removal finished;
+# add an entry only for an upstream edge that can't be cut in the same merge.
+PENDING_EDGES = {}
 
 
 def current_edges():
