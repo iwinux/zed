@@ -6,6 +6,7 @@ This is `iwinux/zed`, a fork of `zed-industries/zed` that aims to be a lean, cap
 * Removed, and out of scope: all AI features except edit prediction (agent, assistant, chat/model providers, MCP/context servers, skills), all collaboration (calls, channels, sharing, LiveKit/WebRTC/audio), and `settings_ui` (settings are edited as JSON). Edit prediction stays, along with the crates it needs (listed in the removal-analysis note). Never add a new dependency on a removed crate, and don't add features or UI the user didn't ask for.
 * The removal lives on the `slim` branch, which is where work happens. `main` is still `v1.32.0` plus the fork's docs and guard rails.
 * Keep upstream merges cheap: every line touched in code that stays is a future merge conflict. Prefer deleting whole crates/files and small, surgical edits; don't reformat, rename or reorganize upstream code you don't need to change.
+* After removing an action or a setting, search `assets/keymaps/` and `assets/settings/default.json` for its name. The compiler doesn't see those files, and a key binding to a missing action makes Zed panic at startup (`load_default_keymap`). Both have happened: `skill_creator::*` and `git::ReviewDiff` bindings outlived their actions, and `default.json` kept the agent font keys.
 * The fork tracks Zed's stable releases, not `upstream/main`. Sync by merging the newest stable tag (`vX.Y.Z`, never `-pre`) into `main`, then run `script/fork/check-removed-crates` to catch new dependencies on removed crates. Never rebase or force-push `main`.
 
 ## Fork docs
@@ -24,7 +25,7 @@ This is `iwinux/zed`, a fork of `zed-industries/zed` that aims to be a lean, cap
 * Never use `git worktree` in this repo. Each worktree needs its own `target/` (100+ GB), and the global `worktree.useRelativePaths` sets `extensions.relativeworktrees`, which Nix 2.24 can't read, so the dev shell stops loading. If that happens, run `git config --unset extensions.relativeworktrees`. Use branches or `git show <rev>:<path>` instead.
 * Never run a full Nix garbage collection on this host. Delete specific store paths after showing the user the list.
 * Cargo 1.100 uses a new `target/` layout: build-script output is in `target/debug/build/<crate>/<hash>/`, not `target/debug/build/<crate>-<hash>/`. Old-layout directories are stale.
-* Not available on this host, so their tests are expected to fail: a Vulkan driver (`gpui_wgpu`), a D-Bus session (`gpui_linux`), FHS paths such as `/bin/cat` (`remote`, `remote_server`), `bwrap` (sandbox tests), wasi-sdk (extension builds; `script/download-wasi-sdk` fetches it). The newest test note in `docs/fork/notes/` lists the failures that are expected.
+* Not available on this host, so their tests are expected to fail: a Vulkan driver (`gpui_wgpu`), a D-Bus session (`gpui_linux`), FHS paths such as `/bin/cat` (`remote`, `remote_server`), wasi-sdk (extension builds; `script/download-wasi-sdk` fetches it). The newest test note in `docs/fork/notes/` lists the failures that are expected.
 
 # Rust coding guidelines
 
