@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Fail if a crate the fork keeps depends on a crate the fork is removing.
+
+Run after every removal phase and every upstream merge: upstream keeps adding
+new dependencies on AI and collaboration crates.
+
+PENDING_EDGES lists the dependencies that exist but haven't been cut yet.
+Remove entries as phases cut them. The script fails on any edge not in the list
+(new upstream dependency) and on any listed edge that no longer exists (stale
+list), so the list always matches the tree.
+
+See docs/fork/plans/2026-12-12.strip-ai-and-collab.md.
+"""
+
+import json
+import subprocess
+import sys
+from collections import defaultdict
+
+REMOVED = {
+    # AI, except the edit-prediction stack
+    "acp_thread", "acp_tools", "agent", "agent_servers", "agent_settings",
+    "agent_skills", "agent_ui", "agent_ui_benchmarks", "bedrock",
+    "context_server", "deepseek", "edit_prediction_cli", "eval_cli",
+    "eval_utils", "google_ai", "language_model_selector", "language_models",
+    "language_models_cloud", "language_onboarding", "llama_cpp", "lmstudio",
+    "mistral", "open_router", "openai_subscribed", "opencode", "prompt_store",
+    "sidebar", "web_search", "web_search_providers", "x_ai", "x_ai_subscribed",
+    # Collaboration
+    "audio", "call", "channel", "collab", "collab_ui", "livekit_api",
+    "livekit_client",
+    # Settings UI
+    "settings_profile_selector", "settings_ui",
+}
+
+# (kept crate, removed crate) -> dependency kinds, as found at v1.32.0.
+PENDING_EDGES = {
+    ("benchmarks", "agent"): {"dev"},
+    ("benchmarks", "agent_settings"): {"dev"},
+    ("benchmarks", "prompt_store"): {"dev"},
+    ("diagnostics", "agent_settings"): {"normal"},
+    ("file_finder", "channel"): {"normal"},
+    ("git_ui", "agent_settings"): {"normal"},
+    ("git_ui", "call"): {"normal"},
+    ("git_ui", "language_model_selector"): {"normal"},
+    ("git_ui", "prompt_store"): {"normal"},
+    ("project", "context_server"): {"dev", "normal"},
+    ("remote_server", "acp_thread"): {"dev"},
+    ("remote_server", "agent"): {"dev"},
+    ("remote_server", "agent_servers"): {"dev"},
+    ("remote_server", "agent_skills"): {"normal"},
+    ("title_bar", "agent_settings"): {"normal"},
+    ("title_bar", "call"): {"dev", "normal"},
+    ("title_bar", "channel"): {"normal"},
+    ("title_bar", "livekit_client"): {"normal"},
+    ("vim", "settings_ui"): {"dev"},
+    ("workspace", "agent_settings"): {"normal"},
+    ("zed", "acp_thread"): {"normal"},
+    ("zed", "acp_tools"): {"normal"},
+    ("zed", "agent"): {"normal"},
+    ("zed", "agent_servers"): {"normal"},
+    ("zed", "agent_settings"): {"normal"},
+    ("zed", "agent_skills"): {"normal"},
+    ("zed", "agent_ui"): {"dev", "normal"},
+    ("zed", "audio"): {"normal"},
+    ("zed", "call"): {"dev", "normal"},
+    ("zed", "channel"): {"normal"},
+    ("zed", "collab_ui"): {"normal"},
+    ("zed", "language_models"): {"normal"},
+    ("zed", "language_onboarding"): {"normal"},
+    ("zed", "prompt_store"): {"normal"},
+    ("zed", "settings_profile_selector"): {"normal"},
+    ("zed", "settings_ui"): {"normal"},
+    ("zed", "sidebar"): {"normal"},
+    ("zed", "web_search"): {"normal"},
+    ("zed", "web_search_providers"): {"normal"},
+}
+
+
+def current_edges():
+    metadata = json.loads(
+        subprocess.run(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    edges = defaultdict(set)
+    present = set()
+    for package in metadata["packages"]:
+        name = package["name"]
+        if name in REMOVED:
+            present.add(name)
+            continue
+        for dependency in package["dependencies"]:
+            if dependency["name"] in REMOVED:
+                edges[(name, dependency["name"])].add(dependency["kind"] or "normal")
+    return edges, present
+
+
+def main():
+    edges, present = current_edges()
+    errors = []
+    for edge, kinds in sorted(edges.items()):
+        expected = PENDING_EDGES.get(edge)
+        if expected is None:
+            errors.append(f"new dependency: {edge[0]} -> {edge[1]} ({', '.join(sorted(kinds))})")
+        elif set(expected) != kinds:
+            errors.append(
+                f"dependency kinds changed: {edge[0]} -> {edge[1]}: "
+                f"listed {sorted(expected)}, found {sorted(kinds)}"
+            )
+    for edge in sorted(set(PENDING_EDGES) - set(edges)):
+        errors.append(f"cut, remove from PENDING_EDGES: {edge[0]} -> {edge[1]}")
+
+    print(
+        f"{len(present)} of {len(REMOVED)} removal-set crates still in the workspace; "
+        f"{len(edges)} pending edges from kept crates"
+    )
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
