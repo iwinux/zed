@@ -192,8 +192,6 @@ members = [
     "crates/settings_content",
     "crates/settings_json",
     "crates/settings_macros",
-    "crates/settings_profile_selector",
-    "crates/settings_ui",
     "crates/shell_command_parser",
     "crates/sidebar",
     "crates/snippet",
@@ -464,8 +462,6 @@ settings = { path = "crates/settings" }
 settings_content = { path = "crates/settings_content" }
 settings_json = { path = "crates/settings_json", default-features = false }
 settings_macros = { path = "crates/settings_macros" }
-settings_profile_selector = { path = "crates/settings_profile_selector" }
-settings_ui = { path = "crates/settings_ui" }
 shell_command_parser = { path = "crates/shell_command_parser" }
 sidebar = { path = "crates/sidebar" }
 snippet = { path = "crates/snippet" }

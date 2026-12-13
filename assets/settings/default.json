@@ -636,16 +636,6 @@
     // The layout of window control buttons in the title bar (Linux only).
     "button_layout": "platform_default",
   },
-  "audio": {
-    // Select specific output audio device.
-    // `null` means use system default.
-    // Any unrecognized output device will fall back to system default.
-    "experimental.output_audio_device": null,
-    // Select specific input audio device.
-    // `null` means use system default.
-    // Any unrecognized input device will fall back to system default.
-    "experimental.input_audio_device": null,
-  },
   // Scrollbar related settings
   "scrollbar": {
     // When to show the scrollbar in the editor.
