@@ -24639,6 +24639,8 @@ async fn test_completion_replacing_surrounding_text_with_multicursors(cx: &mut T
     cx.assert_editor_state(expected);
     handle_resolve_completion_request(&mut cx, None).await;
     apply_additional_edits.await.unwrap();
+    cx.lsp
+        .remove_request_handler::<lsp::request::ResolveCompletionItem>();
 
     // scenario: surrounding text matches surroundings of newest cursor, inserting at the end
     let completion_text = "foo_and_bar";
@@ -24693,6 +24695,8 @@ async fn test_completion_replacing_surrounding_text_with_multicursors(cx: &mut T
     cx.assert_editor_state(expected);
     handle_resolve_completion_request(&mut cx, None).await;
     apply_additional_edits.await.unwrap();
+    cx.lsp
+        .remove_request_handler::<lsp::request::ResolveCompletionItem>();
 
     // scenario: surrounding text matches surroundings of newest cursor, inserted at the middle
     // (expects the same as if it was inserted at the end)
