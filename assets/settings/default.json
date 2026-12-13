@@ -69,14 +69,6 @@
   "ui_font_weight": 400,
   // The default font size for text in the UI
   "ui_font_size": 16,
-  // The font family for agent responses in the agent panel. Falls back to the UI font family if unset.
-  "agent_ui_font_family": null,
-  // The default font size for agent responses in the agent panel. Falls back to the UI font size if unset.
-  "agent_ui_font_size": null,
-  // The font family for user messages in the agent panel. Falls back to the buffer font family if unset.
-  "agent_buffer_font_family": null,
-  // The default font size for user messages in the agent panel.
-  "agent_buffer_font_size": 12,
   // The default font size for the commit editor in the git panel and commit modal.
   "git_commit_buffer_font_size": 12,
   // The font family for Mermaid diagrams in the agent panel and markdown preview.
@@ -1331,8 +1323,6 @@
     //   * "indexed": Use only the files Zed had indexed
     //   * "smart": Be smart and search for ignored when called from a gitignored worktree
     "include_ignored": "smart",
-    // Whether to include text channels in file finder results.
-    "include_channels": false,
     // Whether to pre-fill the file finder's query with the text selected in the
     // focused item (e.g. an editor or a terminal) when it is opened.
     //
@@ -2710,7 +2700,6 @@
   //   "Presenting": {
   //     "base": "default",
   //     "settings": {
-  //       "agent_ui_font_size": 20.0,
   //       "buffer_font_size": 20.0,
   //       "theme": "One Light",
   //       "ui_font_size": 20.0

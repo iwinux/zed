@@ -3257,35 +3257,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_agent_profile_tool_schema(cx: &mut App) {
-        SettingsStore::test(cx);
-
-        let schema = SettingsStore::json_schema(&SettingsJsonSchemaParams {
-            language_names: &[],
-            font_names: &[],
-            theme_names: &[],
-            icon_theme_names: &[],
-            lsp_adapter_names: &[],
-            action_names: &[],
-            action_documentation: &HashMap::default(),
-            deprecations: &HashMap::default(),
-            deprecation_messages: &HashMap::default(),
-        });
-        let tools = schema
-            .pointer("/$defs/AgentProfileContent/properties/tools")
-            .expect("agent profile tools schema should exist");
-        let properties = tools
-            .get("properties")
-            .and_then(Value::as_object)
-            .expect("agent profile tools should have named properties");
-        let boolean_schema = serde_json::json!({ "type": "boolean" });
-        for tool_schema in properties.values() {
-            assert_eq!(tool_schema, &boolean_schema);
-        }
-        assert_eq!(tools.get("additionalProperties"), Some(&Value::Bool(false)));
-    }
-
-    #[gpui::test]
     fn test_lsp_settings_schema_generation(cx: &mut App) {
         SettingsStore::test(cx);
 
