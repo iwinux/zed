@@ -2198,14 +2198,7 @@ pub fn load_default_keymap(cx: &mut App) {
 /// that lower-precedence editor defaults (e.g. `editor::NewlineBelow` for
 /// `ctrl-enter`) can fire instead of being shadowed by an action whose handler
 /// silently no-ops.
-const AI_ACTION_NAMESPACES: &[&str] = &[
-    "acp::",
-    "agent::",
-    "assistant::",
-    "edit_prediction::",
-    "inline_assistant::",
-    "zeta::",
-];
+const AI_ACTION_NAMESPACES: &[&str] = &["edit_prediction::", "zeta::"];
 
 fn is_ai_keybinding(binding: &KeyBinding) -> bool {
     let name = binding.action().name();
@@ -6115,11 +6108,8 @@ mod tests {
             let expected_namespaces = vec![
                 "action",
                 "activity_indicator",
-                "agent",
                 "agents_sidebar",
                 "app_menu",
-                "assistant",
-                "assistant2",
                 "auto_update",
                 "branch_picker",
                 "branches",
@@ -6176,7 +6166,6 @@ mod tests {
                 "remote_debug",
                 "repl",
                 "search",
-                "settings_profile_selector",
                 "snippets",
                 "stash_picker",
                 "svg",
@@ -6713,11 +6702,7 @@ mod tests {
         });
 
         // User-defined bindings to AI actions should also be filtered.
-        let user_binding = KeyBinding::new(
-            "ctrl-enter",
-            zed_actions::assistant::InlineAssist { prompt: None },
-            None,
-        );
+        let user_binding = KeyBinding::new("ctrl-enter", edit_prediction::ClearHistory, None);
         cx.update(|cx| reload_keymaps(cx, vec![user_binding]));
         cx.update(|cx| {
             let keymap = cx.key_bindings();
