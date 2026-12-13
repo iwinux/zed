@@ -176,11 +176,9 @@ dependencies = [
  "cloud_api_types",
  "component",
  "gpui",
- "language_model",
  "smallvec",
  "telemetry",
  "ui",
- "zed_actions",
 ]
 
 [[package]]
@@ -1938,7 +1936,6 @@ name = "command_palette"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "client",
  "command_palette_hooks",
  "db",
  "editor",
@@ -8614,16 +8611,9 @@ dependencies = [
 name = "notifications"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "client",
  "component",
- "futures-lite 2.6.1",
  "gpui",
- "rpc",
- "sum_tree",
- "time",
  "ui",
- "util",
  "workspace",
  "zed_actions",
 ]
@@ -10878,7 +10868,6 @@ dependencies = [
  "fuzzy_nucleo",
  "git",
  "git_hosting_providers",
- "github_releases",
  "globset",
  "gpui",
  "http_client",
@@ -10893,7 +10882,6 @@ dependencies = [
  "parking_lot",
  "path",
  "paths",
- "percent-encoding",
  "postage",
  "prettier",
  "pretty_assertions",
@@ -11901,7 +11889,6 @@ dependencies = [
  "net",
  "node_runtime",
  "paths",
- "pretty_assertions",
  "project",
  "proto",
  "rayon",
@@ -12865,7 +12852,6 @@ dependencies = [
  "collections",
  "derive_more",
  "gpui",
- "language_model_core",
  "log",
  "schemars",
  "serde",
@@ -18077,7 +18063,6 @@ dependencies = [
  "miniprofiler_ui",
  "nix",
  "node_runtime",
- "notifications",
  "onboarding",
  "outline",
  "outline_panel",
