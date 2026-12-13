@@ -26,6 +26,8 @@ REMOVED = {
     "language_models_cloud", "language_onboarding", "llama_cpp", "lmstudio",
     "mistral", "open_router", "openai_subscribed", "opencode", "prompt_store",
     "sidebar", "web_search", "web_search_providers", "x_ai", "x_ai_subscribed",
+    # The agent's command sandbox
+    "http_proxy", "sandbox", "sandbox_linux",
     # Collaboration
     "audio", "call", "channel", "collab", "collab_ui", "livekit_api",
     "livekit_client",
