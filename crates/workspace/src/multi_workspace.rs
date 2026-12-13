@@ -19,7 +19,6 @@ use util::ResultExt;
 use util::path_list::PathList;
 use zed_actions::agents_sidebar::ToggleThreadSwitcher;
 
-use agent_settings::AgentSettings;
 use settings::SidebarDockPosition;
 use ui::{ContextMenu, right_click_menu};
 
@@ -66,11 +65,27 @@ pub struct SidebarRenderState {
     pub side: SidebarSide,
 }
 
+/// Reads a value from the `agent` settings section. The fork removed the agent and ships no
+/// defaults for that section, so this is `None` unless the user (or `settings::test_settings`)
+/// sets it. Multi-workspace windows are therefore off: they are only usable through the threads
+/// sidebar, which went with the agent.
+pub(crate) fn agent_setting<T>(
+    cx: &App,
+    read: impl FnOnce(&settings::AgentSettingsContent) -> Option<T>,
+) -> Option<T> {
+    cx.global::<settings::SettingsStore>()
+        .merged_settings()
+        .agent
+        .as_ref()
+        .and_then(read)
+}
+
 pub fn sidebar_side_context_menu(
     id: impl Into<ElementId>,
     cx: &App,
 ) -> ui::RightClickMenu<ContextMenu> {
-    let current_position = AgentSettings::get_global(cx).threads_sidebar.position;
+    let current_position =
+        agent_setting(cx, |agent| agent.threads_sidebar.as_ref()?.position).unwrap_or_default();
     right_click_menu(id).menu(move |window, cx| {
         let fs = <dyn fs::Fs>::global(cx);
         ContextMenu::build(window, cx, move |mut menu, _, _cx| {
@@ -376,7 +391,7 @@ impl MultiWorkspace {
         let settings_subscription = cx.observe_global_in::<settings::SettingsStore>(window, {
             let mut previous_multi_workspace_enabled = !DisableAiSettings::get_global(cx)
                 .disable_ai
-                && AgentSettings::get_global(cx).enabled;
+                && agent_setting(cx, |agent| agent.enabled).unwrap_or(false);
             move |this, window, cx| {
                 let multi_workspace_enabled = this.multi_workspace_enabled(cx);
                 if previous_multi_workspace_enabled && !multi_workspace_enabled {
@@ -467,7 +482,8 @@ impl MultiWorkspace {
     }
 
     pub fn multi_workspace_enabled(&self, cx: &App) -> bool {
-        !DisableAiSettings::get_global(cx).disable_ai && AgentSettings::get_global(cx).enabled
+        !DisableAiSettings::get_global(cx).disable_ai
+            && agent_setting(cx, |agent| agent.enabled).unwrap_or(false)
     }
 
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
