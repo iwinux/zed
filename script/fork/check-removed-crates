@@ -37,6 +37,8 @@ REMOVED = {
     "feedback", "journal", "theme_importer",
     # Edit prediction providers other than open_ai_compatible_api
     "anthropic", "codestral", "copilot", "copilot_chat", "copilot_ui", "ollama", "open_ai",
+    # Zed's sign-up prompt for its hosted edit predictions
+    "ai_onboarding",
     # Chrome the fork does without: settings and keys are edited as JSON, and nothing updates it
     "auto_update", "auto_update_helper", "auto_update_ui", "keymap_editor",
     "onboarding", "theme_selector",

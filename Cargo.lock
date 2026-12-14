@@ -168,19 +168,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ai_onboarding"
-version = "0.1.0"
-dependencies = [
- "client",
- "cloud_api_types",
- "component",
- "gpui",
- "smallvec",
- "telemetry",
- "ui",
-]
-
-[[package]]
 name = "alacritty_terminal"
 version = "0.26.1-dev"
 source = "git+https://github.com/zed-industries/alacritty?rev=4c129667ce56611becdc82de6e28218c80e2e88f#4c129667ce56611becdc82de6e28218c80e2e88f"
@@ -3228,7 +3215,6 @@ checksum = "3b31a881d38439026e3d5dd938ab20328d36e23caca8fd5981c42e4b677f5842"
 name = "edit_prediction"
 version = "0.1.0"
 dependencies = [
- "ai_onboarding",
  "anyhow",
  "buffer_diff",
  "client",

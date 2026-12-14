@@ -27,8 +27,8 @@ use settings::{
 };
 use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
 use ui::{
-    Clickable, ContextMenu, ContextMenuEntry, DocumentationSide, IconButton, IconButtonShape,
-    Indicator, PopoverMenu, PopoverMenuHandle, ProgressBar, Tooltip, prelude::*,
+    ContextMenu, ContextMenuEntry, DocumentationSide, IconButton, IconButtonShape, Indicator,
+    PopoverMenu, PopoverMenuHandle, ProgressBar, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -134,36 +134,6 @@ impl Render for EditPredictionButton {
                 let ep_icon = if enabled { icons.base } else { icons.disabled };
                 let tooltip_meta = "Powered by Zeta";
 
-                if edit_prediction::should_show_upsell_modal(cx) {
-                    let tooltip_meta = if self.user_store.read(cx).current_user().is_some() {
-                        "Choose a Plan"
-                    } else {
-                        "Configure a Provider"
-                    };
-
-                    return div().child(
-                        IconButton::new("zed-predict-pending-button", ep_icon)
-                            .shape(IconButtonShape::Square)
-                            .tab_index(0isize)
-                            .aria_label("Edit Predictions")
-                            .indicator(Indicator::dot().color(Color::Muted))
-                            .indicator_border_color(Some(cx.theme().colors().status_bar_background))
-                            .tooltip(move |_window, cx| {
-                                Tooltip::with_meta("Edit Predictions", None, tooltip_meta, cx)
-                            })
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                telemetry::event!(
-                                    "Pending ToS Clicked",
-                                    source = "Edit Prediction Status Button"
-                                );
-                                window.dispatch_action(
-                                    zed_actions::OpenZedPredictOnboarding.boxed_clone(),
-                                    cx,
-                                );
-                            })),
-                    );
-                }
-
                 let mut over_limit = false;
 
                 if let Some(usage) = self
@@ -188,18 +158,18 @@ impl Render for EditPredictionButton {
                 );
 
                 let indicator_color = if zed_cloud_has_no_active_subscription {
-                        Some(Color::Error)
-                    } else if excluded_from_plan {
-                        Some(Color::Muted)
-                    } else if enabled && (!show_editor_predictions || over_limit) {
-                        Some(if over_limit {
-                            Color::Error
-                        } else {
-                            Color::Muted
-                        })
+                    Some(Color::Error)
+                } else if excluded_from_plan {
+                    Some(Color::Muted)
+                } else if enabled && (!show_editor_predictions || over_limit) {
+                    Some(if over_limit {
+                        Color::Error
                     } else {
-                        None
-                    };
+                        Color::Muted
+                    })
+                } else {
+                    None
+                };
 
                 let zed_cloud_needs_sign_in =
                     matches!(provider, EditPredictionProvider::Zed) && user.is_none();
@@ -1163,8 +1133,6 @@ pub fn set_completion_provider(fs: Arc<dyn Fs>, cx: &mut App, provider: EditPred
 pub fn get_available_providers(cx: &mut App) -> Vec<EditPredictionProvider> {
     let mut providers = Vec::new();
 
-    providers.push(EditPredictionProvider::Zed);
-
     if all_language_settings(None, cx)
         .edit_predictions
         .open_ai_compatible_api
@@ -1385,10 +1353,7 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        assert_eq!(
-            credentials.take_reads(),
-            ["https://edit.example"]
-        );
+        assert_eq!(credentials.take_reads(), ["https://edit.example"]);
         drop(button);
         let _button = new_button(cx);
         cx.run_until_parked();

@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/activity_indicator",
-    "crates/ai_onboarding",
     "crates/askpass",
     "crates/assets",
     "crates/bench_metrics",
@@ -225,7 +224,6 @@ edition = "2024"
 #
 
 activity_indicator = { path = "crates/activity_indicator" }
-ai_onboarding = { path = "crates/ai_onboarding" }
 askpass = { path = "crates/askpass" }
 assets = { path = "crates/assets" }
 bench_metrics = { path = "crates/bench_metrics" }
