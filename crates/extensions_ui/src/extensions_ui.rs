@@ -420,23 +420,15 @@ impl ExtensionsPage {
     ) -> Entity<Self> {
         cx.new(|cx| {
             let extension_store = ExtensionStore::global(cx);
-            let workspace_handle = workspace.weak_handle();
             let subscriptions = [
                 cx.observe(&extension_store, |_: &mut Self, _, cx| cx.notify()),
                 cx.subscribe_in(
                     &extension_store,
                     window,
-                    move |this, _, event, window, cx| match event {
+                    move |this, _, event, _window, cx| match event {
                         extension_host::Event::ExtensionsUpdated => {
                             this.update_local_search_results(cx)
                         }
-                        extension_host::Event::ExtensionInstalled(extension_id) => this
-                            .on_extension_installed(
-                                workspace_handle.clone(),
-                                extension_id,
-                                window,
-                                cx,
-                            ),
                         _ => {}
                     },
                 ),
@@ -483,52 +475,6 @@ impl ExtensionsPage {
         parse_git_remote_url(Arc::clone(&self.provider_registry), repository_url)
             .map(|(provider, _)| ui::git_hosting_provider_icon(provider.name().as_str()))
             .unwrap_or(IconName::Link)
-    }
-
-    fn on_extension_installed(
-        &mut self,
-        workspace: WeakEntity<Workspace>,
-        extension_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let extension_store = self.extension_store.read(cx);
-        let themes = extension_store
-            .extension_themes(extension_id)
-            .map(|name| name.to_string())
-            .collect::<Vec<_>>();
-        if !themes.is_empty() {
-            workspace
-                .update(cx, |_workspace, cx| {
-                    window.dispatch_action(
-                        zed_actions::theme_selector::Toggle {
-                            themes_filter: Some(themes),
-                        }
-                        .boxed_clone(),
-                        cx,
-                    );
-                })
-                .ok();
-            return;
-        }
-
-        let icon_themes = extension_store
-            .extension_icon_themes(extension_id)
-            .map(|name| name.to_string())
-            .collect::<Vec<_>>();
-        if !icon_themes.is_empty() {
-            workspace
-                .update(cx, |_workspace, cx| {
-                    window.dispatch_action(
-                        zed_actions::icon_theme_selector::Toggle {
-                            themes_filter: Some(icon_themes),
-                        }
-                        .boxed_clone(),
-                        cx,
-                    );
-                })
-                .ok();
-        }
     }
 
     /// Runs the search against the locally installed extensions, independently of
