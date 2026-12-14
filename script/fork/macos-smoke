@@ -42,6 +42,7 @@ install_dirs=(
 )
 pending_install_dirs=(
     "$data_dir/prettier"
+    "$data_dir/node/cache"
 )
 
 summary="$out_dir/summary.md"
@@ -77,7 +78,17 @@ log_lines_before=0
 if [[ -f "$log_file" ]]; then
     log_lines_before=$(wc -l < "$log_file" | tr -d ' ')
 fi
-dir_has_content() { [[ -d "$1" && -n "$(ls -A "$1" 2>/dev/null)" ]]; }
+# `node/cache` is npm's cache, which the fork creates whenever it uses the system's Node; a
+# downloaded Node would appear next to it. npm only fills the cache when something is installed,
+# so its content is reported with Prettier.
+dir_entries() {
+    if [[ "$1" == "$data_dir/node" ]]; then
+        ls -A "$1" 2>/dev/null | grep -v -x 'cache'
+    else
+        ls -A "$1" 2>/dev/null
+    fi
+}
+dir_has_content() { [[ -d "$1" && -n "$(dir_entries "$1")" ]]; }
 install_before=()
 for dir in "${install_dirs[@]}" "${pending_install_dirs[@]}"; do
     if dir_has_content "$dir"; then install_before+=("yes"); else install_before+=("no"); fi
@@ -158,9 +169,9 @@ for dir in "${install_dirs[@]}" "${pending_install_dirs[@]}"; do
     elif ! dir_has_content "$dir"; then
         pass "nothing installed into \`$dir\`"
     elif [[ "$pending" == true ]]; then
-        note "something was installed into \`$dir\` (not stopped yet): $(ls -A "$dir" | head -n 5 | tr '\n' ' ')"
+        note "something was installed into \`$dir\` (not stopped yet): $(dir_entries "$dir" | head -n 5 | tr '\n' ' ')"
     else
-        fail "something was installed into \`$dir\`: $(ls -A "$dir" | head -n 5 | tr '\n' ' ')"
+        fail "something was installed into \`$dir\`: $(dir_entries "$dir" | head -n 5 | tr '\n' ' ')"
     fi
     index=$((index + 1))
 done
