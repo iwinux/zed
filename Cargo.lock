@@ -6802,42 +6802,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "keymap_editor"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "collections",
- "command_palette",
- "db",
- "editor",
- "fs",
- "fuzzy",
- "gpui",
- "itertools 0.14.0",
- "json_schema_store",
- "language",
- "log",
- "menu",
- "notifications",
- "paths",
- "project",
- "search",
- "serde_json",
- "settings",
- "telemetry",
- "tempfile",
- "theme",
- "theme_settings",
- "tree-sitter-json",
- "tree-sitter-rust",
- "ui",
- "ui_input",
- "util",
- "workspace",
- "zed_actions",
-]
-
-[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "git+https://github.com/zed-industries/khronos-egl?rev=42214b36347b108fd9630ca6254b96dde59e04fe#42214b36347b108fd9630ca6254b96dde59e04fe"
@@ -17829,7 +17793,6 @@ dependencies = [
  "install_cli",
  "itertools 0.14.0",
  "json_schema_store",
- "keymap_editor",
  "language",
  "language_extension",
  "language_model",

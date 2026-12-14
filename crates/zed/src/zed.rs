@@ -237,16 +237,10 @@ pub fn init(cx: &mut App) {
             );
         });
     })
-    .on_action(|&zed_actions::OpenKeymapFile, cx| {
-        with_active_or_new_workspace(cx, |_, window, cx| {
-            open_settings_file(
-                paths::keymap_file(),
-                || settings::initial_keymap_content().as_ref().into(),
-                window,
-                cx,
-            );
-        });
-    })
+    .on_action(|&zed_actions::OpenKeymapFile, cx| open_user_keymap_file(cx))
+    // The fork has no keymap editor: these actions open the keymap file instead.
+    .on_action(|_: &zed_actions::OpenKeymap, cx| open_user_keymap_file(cx))
+    .on_action(|_: &zed_actions::ChangeKeybinding, cx| open_user_keymap_file(cx))
     .on_action(|_: &OpenSettingsFile, cx| open_user_settings_file(cx))
     // The fork has no settings UI: these actions open the settings files instead.
     .on_action(|_: &zed_actions::OpenSettings, cx| open_user_settings_file(cx))
@@ -2186,8 +2180,6 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
         "New Window",
         workspace::NewWindow,
     )]);
-    // todo: nicer api here?
-    keymap_editor::KeymapEventChannel::trigger_keymap_changed(cx);
 }
 
 pub fn load_default_keymap(cx: &mut App) {
@@ -2305,6 +2297,17 @@ pub fn open_new_ssh_project_from_project(
         .await
         .map(|_| ())
     })
+}
+
+fn open_user_keymap_file(cx: &mut App) {
+    with_active_or_new_workspace(cx, |_, window, cx| {
+        open_settings_file(
+            paths::keymap_file(),
+            || settings::initial_keymap_content().as_ref().into(),
+            window,
+            cx,
+        );
+    });
 }
 
 fn open_user_settings_file(cx: &mut App) {
@@ -6167,8 +6170,6 @@ mod tests {
                 "highlights_tree_view",
                 "icon_theme_selector",
                 "image_viewer",
-                "keymap_editor",
-                "keystroke_input",
                 "language_selector",
                 "welcome",
                 "line_ending_selector",
