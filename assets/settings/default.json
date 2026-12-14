@@ -2064,6 +2064,7 @@
   //
   // This list can be customized to restrict what extensions are able to do.
   // By default extensions may run programs but not download or install them.
+  // `download_file` also covers any HTTP request an extension makes itself.
   // To let them, add:
   //   { "kind": "download_file", "host": "*", "path": ["**"] },
   //   { "kind": "npm:install", "package": "*" },

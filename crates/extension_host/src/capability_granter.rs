@@ -64,6 +64,13 @@ impl CapabilityGranter {
         Ok(())
     }
 
+    /// An extension can write what it fetches into its own work directory, so
+    /// fetching needs the same capability as `download_file`.
+    pub fn grant_fetch(&self, desired_url: &str) -> Result<()> {
+        let url = Url::parse(desired_url)?;
+        self.grant_download_file(&url)
+    }
+
     pub fn grant_npm_install_package(&self, package_name: &str) -> Result<()> {
         let is_allowed = self
             .granted_capabilities
@@ -87,7 +94,7 @@ impl CapabilityGranter {
 mod tests {
     use std::collections::BTreeMap;
 
-    use extension::{ProcessExecCapability, SchemaVersion};
+    use extension::{DownloadFileCapability, ProcessExecCapability, SchemaVersion};
 
     use super::*;
 
@@ -149,5 +156,34 @@ mod tests {
             manifest,
         );
         assert!(granter.grant_exec("ls", &["-la"]).is_ok());
+    }
+
+    #[test]
+    fn test_grant_fetch() {
+        let granter = CapabilityGranter::new(Vec::new(), Arc::new(extension_manifest()));
+        assert!(
+            granter
+                .grant_fetch("https://example.com/server.tar.gz")
+                .is_err()
+        );
+
+        let granter = CapabilityGranter::new(
+            vec![ExtensionCapability::DownloadFile(DownloadFileCapability {
+                host: "example.com".to_string(),
+                path: vec!["**".to_string()],
+            })],
+            Arc::new(extension_manifest()),
+        );
+        assert!(
+            granter
+                .grant_fetch("https://example.com/server.tar.gz")
+                .is_ok()
+        );
+        assert!(
+            granter
+                .grant_fetch("https://other.com/server.tar.gz")
+                .is_err()
+        );
+        assert!(granter.grant_fetch("not a url").is_err());
     }
 }
