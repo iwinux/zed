@@ -14115,74 +14115,55 @@ async fn test_add_selection_pending_overlap_absorbs_multiline_source(cx: &mut Te
 async fn test_add_selection_goal_changes_are_group_local(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorTestContext::new(cx).await;
-    for remote in [false, true] {
-        for (changed_row, columns, goal_end) in [
-            (0, Some(1..2), 2),
-            (1, Some(1..2), 3),
-            (0, None, 4),
-            (1, None, 4),
-            (1, Some(1..4), 4),
-        ] {
-            cx.set_state(
-                "a«bc\ndefgˇ»hi\nuvwxyz\nabcdef\n\na«bc\ndefgˇ»hi\nuvwxyz\nabcdef\n012345",
-            );
-            cx.update_editor(|editor, window, cx| {
-                add_selection_in_direction(editor, false, true, window, cx);
-                editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-                    selections.insert_range(Point::new(9, 0)..Point::new(9, 0));
-                });
-                let snapshot = editor.display_snapshot(cx);
-                let selections = editor
-                    .selections
-                    .all_unexpanded::<Point>(&snapshot)
-                    .into_iter()
-                    .filter_map(|mut selection| {
-                        if selection.start.row == changed_row {
-                            let columns = columns.as_ref()?;
-                            selection.start.column = columns.start;
-                            selection.end.column = columns.end;
-                        }
-                        Some(selection)
-                    })
-                    .collect::<Vec<_>>();
-                if remote {
-                    let selections = selections
-                        .into_iter()
-                        .map(|selection| {
-                            selection.map(|point| snapshot.buffer_snapshot().anchor_before(point))
-                        })
-                        .collect();
-                    editor.set_selections_from_remote(selections, None, window, cx);
-                } else {
-                    editor.change_selections(
-                        SelectionEffects::no_scroll(),
-                        window,
-                        cx,
-                        |collection| {
-                            collection.select(selections);
-                        },
-                    );
-                }
-                add_selection_in_direction(editor, false, true, window, cx);
-                let expected = (0..10)
-                    .filter_map(|row| {
-                        let columns = if row == changed_row {
-                            columns.clone()?
-                        } else {
-                            match row {
-                                0 | 5 => 1..3,
-                                1 | 2 | 6 | 7 | 8 => 1..4,
-                                3 => 1..goal_end,
-                                9 => 0..0,
-                                _ => return None,
-                            }
-                        };
-                        Some(Point::new(row, columns.start)..Point::new(row, columns.end))
-                    })
-                    .collect::<Vec<_>>();
-                assert_add_selection_ranges(editor, &expected, cx);
+    for (changed_row, columns, goal_end) in [
+        (0, Some(1..2), 2),
+        (1, Some(1..2), 3),
+        (0, None, 4),
+        (1, None, 4),
+        (1, Some(1..4), 4),
+    ] {
+        cx.set_state("a«bc\ndefgˇ»hi\nuvwxyz\nabcdef\n\na«bc\ndefgˇ»hi\nuvwxyz\nabcdef\n012345");
+        cx.update_editor(|editor, window, cx| {
+            add_selection_in_direction(editor, false, true, window, cx);
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.insert_range(Point::new(9, 0)..Point::new(9, 0));
             });
-        }
+            let snapshot = editor.display_snapshot(cx);
+            let selections = editor
+                .selections
+                .all_unexpanded::<Point>(&snapshot)
+                .into_iter()
+                .filter_map(|mut selection| {
+                    if selection.start.row == changed_row {
+                        let columns = columns.as_ref()?;
+                        selection.start.column = columns.start;
+                        selection.end.column = columns.end;
+                    }
+                    Some(selection)
+                })
+                .collect::<Vec<_>>();
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |collection| {
+                collection.select(selections);
+            });
+            add_selection_in_direction(editor, false, true, window, cx);
+            let expected = (0..10)
+                .filter_map(|row| {
+                    let columns = if row == changed_row {
+                        columns.clone()?
+                    } else {
+                        match row {
+                            0 | 5 => 1..3,
+                            1 | 2 | 6 | 7 | 8 => 1..4,
+                            3 => 1..goal_end,
+                            9 => 0..0,
+                            _ => return None,
+                        }
+                    };
+                    Some(Point::new(row, columns.start)..Point::new(row, columns.end))
+                })
+                .collect::<Vec<_>>();
+            assert_add_selection_ranges(editor, &expected, cx);
+        });
     }
 }
 

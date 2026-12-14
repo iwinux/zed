@@ -3253,7 +3253,6 @@ dependencies = [
  "base64 0.22.1",
  "breadcrumbs",
  "buffer_diff",
- "client",
  "clock",
  "collections",
  "convert_case 0.11.0",

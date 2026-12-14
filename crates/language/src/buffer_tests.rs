@@ -1,7 +1,6 @@
 use super::*;
 use crate::Buffer;
 use clock::ReplicaId;
-use collections::BTreeMap;
 use futures::FutureExt as _;
 use futures_lite::future::yield_now;
 use gpui::{App, AppContext as _, BorrowAppContext, Entity};
@@ -4331,7 +4330,6 @@ fn test_random_collaboration(cx: &mut App, mut rng: StdRng) {
     let mut now = Instant::now();
     let mut mutation_count = operations;
     let mut next_diagnostic_id = 0;
-    let mut active_selections = BTreeMap::default();
     loop {
         let replica_index = rng.random_range(0..replica_ids.len());
         let replica_id = replica_ids[replica_index];
@@ -4344,36 +4342,6 @@ fn test_random_collaboration(cx: &mut App, mut rng: StdRng) {
                     buffer.randomly_edit(&mut rng, 5, cx);
                     buffer.end_transaction_at(now, cx);
                     log::info!("buffer {:?} text: {:?}", buffer.replica_id(), buffer.text());
-                });
-                mutation_count -= 1;
-            }
-            30..=39 if mutation_count != 0 => {
-                buffer.update(cx, |buffer, cx| {
-                    if rng.random_bool(0.2) {
-                        log::info!("peer {:?} clearing active selections", replica_id);
-                        active_selections.remove(&replica_id);
-                        buffer.remove_active_selections(cx);
-                    } else {
-                        let mut selections = Vec::new();
-                        for id in 0..rng.random_range(1..=5) {
-                            let range = buffer.random_byte_range(0, &mut rng);
-                            selections.push(Selection {
-                                id,
-                                start: buffer.anchor_before(range.start),
-                                end: buffer.anchor_before(range.end),
-                                reversed: false,
-                                goal: SelectionGoal::None,
-                            });
-                        }
-                        let selections: Arc<[Selection<Anchor>]> = selections.into();
-                        log::info!(
-                            "peer {:?} setting active selections: {:?}",
-                            replica_id,
-                            selections
-                        );
-                        active_selections.insert(replica_id, selections.clone());
-                        buffer.set_active_selections(selections, false, Default::default(), cx);
-                    }
                 });
                 mutation_count -= 1;
             }
@@ -4545,25 +4513,6 @@ fn test_random_collaboration(cx: &mut App, mut rng: StdRng) {
                 .diagnostics_in_range::<_, usize>(0..first_buffer.len(), false)
                 .collect::<Vec<_>>(),
             "Replica {:?} diagnostics != Replica 0 diagnostics",
-            buffer.replica_id()
-        );
-    }
-
-    for buffer in &buffers {
-        let buffer = buffer.read(cx).snapshot();
-        let actual_remote_selections = buffer
-            .selections_in_range(Anchor::min_max_range_for_buffer(buffer.remote_id()), false)
-            .map(|(replica_id, _, _, selections)| (replica_id, selections.collect::<Vec<_>>()))
-            .collect::<Vec<_>>();
-        let expected_remote_selections = active_selections
-            .iter()
-            .filter(|(replica_id, _)| **replica_id != buffer.replica_id())
-            .map(|(replica_id, selections)| (*replica_id, selections.iter().collect::<Vec<_>>()))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            actual_remote_selections,
-            expected_remote_selections,
-            "Replica {:?} remote selections != expected selections",
             buffer.replica_id()
         );
     }

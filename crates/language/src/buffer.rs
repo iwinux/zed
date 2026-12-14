@@ -127,7 +127,6 @@ pub struct Buffer {
     parse_status: (watch::Sender<ParseStatus>, watch::Receiver<ParseStatus>),
     non_text_state_update_count: usize,
     diagnostics: TreeMap<LanguageServerId, DiagnosticSet>,
-    remote_selections: TreeMap<ReplicaId, SelectionSet>,
     diagnostics_timestamp: clock::Lamport,
     completion_triggers: BTreeSet<String>,
     completion_triggers_per_language_server: HashMap<LanguageServerId, BTreeSet<String>>,
@@ -197,7 +196,6 @@ pub struct BufferSnapshot {
     pub(crate) syntax: SyntaxSnapshot,
     tree_sitter_data: Arc<TreeSitterData>,
     diagnostics: TreeMap<LanguageServerId, DiagnosticSet>,
-    remote_selections: TreeMap<ReplicaId, SelectionSet>,
     language: Option<Arc<Language>>,
     file: Option<Arc<dyn File>>,
     non_text_state_update_count: usize,
@@ -251,14 +249,6 @@ impl From<settings::CursorShape> for CursorShape {
     }
 }
 
-#[derive(Clone, Debug)]
-struct SelectionSet {
-    line_mode: bool,
-    cursor_shape: CursorShape,
-    selections: Arc<[Selection<Anchor>]>,
-    lamport_timestamp: clock::Lamport,
-}
-
 /// An operation used to synchronize this buffer with its other replicas.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operation {
@@ -273,18 +263,6 @@ pub enum Operation {
         diagnostics: Arc<[DiagnosticEntry<Anchor>]>,
         /// The buffer's lamport timestamp.
         lamport_timestamp: clock::Lamport,
-    },
-
-    /// An update to the most recent selections in this buffer.
-    UpdateSelections {
-        /// The selections.
-        selections: Arc<[Selection<Anchor>]>,
-        /// The buffer's lamport timestamp.
-        lamport_timestamp: clock::Lamport,
-        /// Whether the selections are in 'line mode'.
-        line_mode: bool,
-        /// The [`CursorShape`] associated with these selections.
-        cursor_shape: CursorShape,
     },
 
     /// An update to the characters that should trigger autocompletion
@@ -1065,15 +1043,6 @@ impl Buffer {
         let mut operations = Vec::new();
         operations.extend(self.deferred_ops.iter().map(proto::serialize_operation));
 
-        operations.extend(self.remote_selections.iter().map(|(_, set)| {
-            proto::serialize_operation(&Operation::UpdateSelections {
-                selections: set.selections.clone(),
-                lamport_timestamp: set.lamport_timestamp,
-                line_mode: set.line_mode,
-                cursor_shape: set.cursor_shape,
-            })
-        }));
-
         for (server_id, diagnostics) in self.diagnostics.iter() {
             operations.push(proto::serialize_operation(&Operation::UpdateDiagnostics {
                 lamport_timestamp: self.diagnostics_timestamp,
@@ -1167,7 +1136,6 @@ impl Buffer {
             pending_autoindent: Default::default(),
             language: None,
             content_language_detection_enabled: false,
-            remote_selections: Default::default(),
             diagnostics: Default::default(),
             diagnostics_timestamp: Lamport::MIN,
             completion_triggers: Default::default(),
@@ -1235,7 +1203,6 @@ impl Buffer {
                 syntax,
                 file: None,
                 diagnostics: Default::default(),
-                remote_selections: Default::default(),
                 tree_sitter_data: Arc::new(tree_sitter_data),
                 language,
                 non_text_state_update_count: 0,
@@ -1268,7 +1235,6 @@ impl Buffer {
             syntax,
             tree_sitter_data,
             file: self.file.clone(),
-            remote_selections: self.remote_selections.clone(),
             diagnostics: self.diagnostics.clone(),
             language: self.language.clone(),
             non_text_state_update_count: self.non_text_state_update_count,
@@ -2682,76 +2648,6 @@ impl Buffer {
         rx
     }
 
-    /// Stores a set of selections that should be broadcasted to all of the buffer's replicas.
-    pub fn set_active_selections(
-        &mut self,
-        selections: Arc<[Selection<Anchor>]>,
-        line_mode: bool,
-        cursor_shape: CursorShape,
-        cx: &mut Context<Self>,
-    ) {
-        let lamport_timestamp = self.text.lamport_clock.tick();
-        self.remote_selections.insert(
-            self.text.replica_id(),
-            SelectionSet {
-                selections: selections.clone(),
-                lamport_timestamp,
-                line_mode,
-                cursor_shape,
-            },
-        );
-        self.send_operation(
-            Operation::UpdateSelections {
-                selections,
-                line_mode,
-                lamport_timestamp,
-                cursor_shape,
-            },
-            true,
-            cx,
-        );
-        self.non_text_state_update_count += 1;
-        cx.notify();
-    }
-
-    /// Clears the selections, so that other replicas of the buffer do not see any selections for
-    /// this replica.
-    pub fn remove_active_selections(&mut self, cx: &mut Context<Self>) {
-        if self
-            .remote_selections
-            .get(&self.text.replica_id())
-            .is_none_or(|set| !set.selections.is_empty())
-        {
-            self.set_active_selections(Arc::default(), false, Default::default(), cx);
-        }
-    }
-
-    pub fn set_agent_selections(
-        &mut self,
-        selections: Arc<[Selection<Anchor>]>,
-        line_mode: bool,
-        cursor_shape: CursorShape,
-        cx: &mut Context<Self>,
-    ) {
-        let lamport_timestamp = self.text.lamport_clock.tick();
-        self.remote_selections.insert(
-            ReplicaId::AGENT,
-            SelectionSet {
-                selections,
-                lamport_timestamp,
-                line_mode,
-                cursor_shape,
-            },
-        );
-        self.non_text_state_update_count += 1;
-        self.was_changed();
-        cx.notify();
-    }
-
-    pub fn remove_agent_selections(&mut self, cx: &mut Context<Self>) {
-        self.set_agent_selections(Arc::default(), false, Default::default(), cx);
-    }
-
     /// Replaces the buffer's entire text.
     pub fn set_text<T>(&mut self, text: T, cx: &mut Context<Self>) -> Option<clock::Lamport>
     where
@@ -3169,8 +3065,6 @@ impl Buffer {
         self.deferred_ops.insert(deferred_ops);
         self.flush_deferred_ops(cx);
         self.did_edit(&old_version, was_dirty, BufferEditSource::Remote, cx);
-        // Notify independently of whether the buffer was edited as the operations could include a
-        // selection update.
         cx.notify();
     }
 
@@ -3198,9 +3092,6 @@ impl Buffer {
                 self.text.can_resolve(&diagnostic.range.start)
                     && self.text.can_resolve(&diagnostic.range.end)
             }),
-            Operation::UpdateSelections { selections, .. } => selections
-                .iter()
-                .all(|s| self.can_resolve(&s.start) && self.can_resolve(&s.end)),
             Operation::UpdateCompletionTriggers { .. } | Operation::UpdateLineEnding { .. } => true,
         }
     }
@@ -3222,30 +3113,6 @@ impl Buffer {
                     lamport_timestamp,
                     cx,
                 );
-            }
-            Operation::UpdateSelections {
-                selections,
-                lamport_timestamp,
-                line_mode,
-                cursor_shape,
-            } => {
-                if let Some(set) = self.remote_selections.get(&lamport_timestamp.replica_id)
-                    && set.lamport_timestamp > lamport_timestamp
-                {
-                    return;
-                }
-
-                self.remote_selections.insert(
-                    lamport_timestamp.replica_id,
-                    SelectionSet {
-                        selections,
-                        lamport_timestamp,
-                        line_mode,
-                        cursor_shape,
-                    },
-                );
-                self.text.lamport_clock.observe(lamport_timestamp);
-                self.non_text_state_update_count += 1;
             }
             Operation::UpdateCompletionTriggers {
                 triggers,
@@ -3303,12 +3170,6 @@ impl Buffer {
             operation,
             is_local,
         });
-    }
-
-    /// Removes the selections for a given peer.
-    pub fn remove_peer(&mut self, replica_id: ReplicaId, cx: &mut Context<Self>) {
-        self.remote_selections.remove(&replica_id);
-        cx.notify();
     }
 
     /// Undoes the most recent transaction.
@@ -5232,58 +5093,6 @@ impl BufferSnapshot {
         runnable::runnable_ranges(self, offset_range)
     }
 
-    /// Returns selections for remote peers intersecting the given range.
-    pub fn selections_in_range(
-        &self,
-        range: Range<Anchor>,
-        include_local: bool,
-    ) -> impl Iterator<
-        Item = (
-            ReplicaId,
-            bool,
-            CursorShape,
-            impl Iterator<Item = &Selection<Anchor>> + '_,
-        ),
-    > + '_ {
-        self.selection_sets(include_local)
-            .map(move |(replica_id, set)| {
-                let start_ix = match set.selections.binary_search_by(|probe| {
-                    probe.end.cmp(&range.start, self).then(Ordering::Greater)
-                }) {
-                    Ok(ix) | Err(ix) => ix,
-                };
-                let end_ix = match set.selections.binary_search_by(|probe| {
-                    probe.start.cmp(&range.end, self).then(Ordering::Less)
-                }) {
-                    Ok(ix) | Err(ix) => ix,
-                };
-
-                (
-                    *replica_id,
-                    set.line_mode,
-                    set.cursor_shape,
-                    set.selections[start_ix..end_ix].iter(),
-                )
-            })
-    }
-
-    /// Returns if another replica, such as a collaborator or the agent, has selections in this buffer.
-    pub fn has_remote_selections(&self) -> bool {
-        self.selection_sets(false).next().is_some()
-    }
-
-    fn selection_sets(
-        &self,
-        include_local: bool,
-    ) -> impl Iterator<Item = (&ReplicaId, &SelectionSet)> + '_ {
-        self.remote_selections
-            .iter()
-            .filter(move |(replica_id, set)| {
-                (include_local || **replica_id != self.text.replica_id())
-                    && !set.selections.is_empty()
-            })
-    }
-
     /// Returns if the buffer contains any diagnostics.
     pub fn has_diagnostics(&self) -> bool {
         !self.diagnostics.is_empty()
@@ -5538,7 +5347,6 @@ impl Clone for BufferSnapshot {
             text: self.text.clone(),
             syntax: self.syntax.clone(),
             file: self.file.clone(),
-            remote_selections: self.remote_selections.clone(),
             diagnostics: self.diagnostics.clone(),
             language: self.language.clone(),
             tree_sitter_data: self.tree_sitter_data.clone(),
@@ -5908,9 +5716,6 @@ impl operation_queue::Operation for Operation {
                 unreachable!("buffer operations should never be deferred at this layer")
             }
             Operation::UpdateDiagnostics {
-                lamport_timestamp, ..
-            }
-            | Operation::UpdateSelections {
                 lamport_timestamp, ..
             }
             | Operation::UpdateCompletionTriggers {

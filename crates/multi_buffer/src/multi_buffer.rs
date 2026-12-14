@@ -14,16 +14,15 @@ use buffer_diff::{
     BufferDiff, BufferDiffEvent, BufferDiffSnapshot, DiffChanged, DiffHunkSecondaryStatus,
     DiffHunkStatus, DiffHunkStatusKind,
 };
-use clock::ReplicaId;
 use collections::{BTreeMap, Bound, HashMap, HashSet, IndexSet};
 use futures_lite::future::yield_now;
 use gpui::{App, Context, Entity, EventEmitter};
 use itertools::Itertools;
 use language::{
     AutoIndentExclusion, AutoindentMode, Buffer, BufferChunks, BufferEditSource, BufferRow,
-    BufferSnapshot, Capability, CharClassifier, CharKind, CharScopeContext, Chunk, CursorShape,
+    BufferSnapshot, Capability, CharClassifier, CharKind, CharScopeContext, Chunk,
     DiagnosticEntryRef, File, IndentGuideSettings, IndentSize, Language, LanguageAwareStyling,
-    LanguageScope, OffsetRangeExt, OffsetUtf16, Outline, OutlineItem, Point, PointUtf16, Selection,
+    LanguageScope, OffsetRangeExt, OffsetUtf16, Outline, OutlineItem, Point, PointUtf16,
     TextDimension, TextObject, ToOffset as _, ToPoint as _, TransactionId, TreeSitterOptions,
     Unclipped,
     language_settings::{AllLanguageSettings, LanguageSettings},
@@ -51,7 +50,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
-use sum_tree::{Bias, Cursor, Dimension, Dimensions, SumTree, TreeMap, TreeSet};
+use sum_tree::{Bias, Cursor, Dimension, Dimensions, SumTree, TreeMap};
 use text::{
     BufferId, Edit, LineIndent, TextSummary,
     subscription::{Subscription, Topic},
@@ -726,9 +725,6 @@ impl BufferStatusCounts {
 struct BufferStateSnapshots {
     snapshots: TreeMap<BufferId, BufferStateSnapshot>,
     status_counts: BufferStatusCounts,
-    /// Paths of the buffers that have selections from another replica, so that
-    /// `selections_in_range` can skip every other buffer.
-    paths_with_remote_selections: TreeSet<PathKey>,
 }
 
 impl std::ops::Deref for BufferStateSnapshots {
@@ -742,29 +738,14 @@ impl std::ops::Deref for BufferStateSnapshots {
 impl BufferStateSnapshots {
     fn insert(&mut self, buffer_id: BufferId, buffer_state: BufferStateSnapshot) {
         self.status_counts.add(buffer_state.status);
-        let path_with_remote_selections = buffer_state
-            .buffer_snapshot
-            .has_remote_selections()
-            .then(|| buffer_state.path_key.clone());
         if let Some(old_buffer_state) = self.snapshots.insert_or_replace(buffer_id, buffer_state) {
             self.status_counts.remove(old_buffer_state.status);
-            if old_buffer_state.buffer_snapshot.has_remote_selections() {
-                self.paths_with_remote_selections
-                    .remove(&old_buffer_state.path_key);
-            }
-        }
-        if let Some(path_key) = path_with_remote_selections {
-            self.paths_with_remote_selections.insert(path_key);
         }
     }
 
     fn remove(&mut self, buffer_id: &BufferId) {
         if let Some(buffer_state) = self.snapshots.remove(buffer_id) {
             self.status_counts.remove(buffer_state.status);
-            if buffer_state.buffer_snapshot.has_remote_selections() {
-                self.paths_with_remote_selections
-                    .remove(&buffer_state.path_key);
-            }
         }
     }
 }
@@ -1848,58 +1829,6 @@ impl MultiBuffer {
             }
 
             cx.emit(Event::BuffersEdited { buffer_ids });
-        }
-    }
-
-    pub fn set_active_selections(
-        &self,
-        selections: &[Selection<Anchor>],
-        line_mode: bool,
-        cursor_shape: CursorShape,
-        cx: &mut Context<Self>,
-    ) {
-        let snapshot = self.snapshot(cx);
-        let mut selections_by_buffer: HashMap<BufferId, Vec<Selection<text::Anchor>>> =
-            Default::default();
-
-        for selection in selections {
-            for (buffer_snapshot, buffer_range, _) in
-                snapshot.range_to_buffer_ranges(selection.start..selection.end)
-            {
-                selections_by_buffer
-                    .entry(buffer_snapshot.remote_id())
-                    .or_default()
-                    .push(Selection {
-                        id: selection.id,
-                        start: buffer_snapshot
-                            .anchor_at(buffer_range.start, selection.start.bias()),
-                        end: buffer_snapshot.anchor_at(buffer_range.end, selection.end.bias()),
-                        reversed: selection.reversed,
-                        goal: selection.goal,
-                    });
-            }
-        }
-
-        for (buffer_id, buffer_state) in self.buffers.iter() {
-            if !selections_by_buffer.contains_key(buffer_id) {
-                buffer_state
-                    .buffer
-                    .update(cx, |buffer, cx| buffer.remove_active_selections(cx));
-            }
-        }
-
-        for (buffer_id, selections) in selections_by_buffer {
-            self.buffers[&buffer_id].buffer.update(cx, |buffer, cx| {
-                buffer.set_active_selections(selections.into(), line_mode, cursor_shape, cx);
-            });
-        }
-    }
-
-    pub fn remove_active_selections(&self, cx: &mut Context<Self>) {
-        for buffer in self.buffers.values() {
-            buffer
-                .buffer
-                .update(cx, |buffer, cx| buffer.remove_active_selections(cx));
         }
     }
 
@@ -3447,7 +3376,6 @@ impl MultiBuffer {
         snapshot.check_invariants();
 
         let mut status_counts = BufferStatusCounts::default();
-        let mut paths_with_remote_selections = Vec::new();
         for (buffer_id, buffer_state) in &self.buffers {
             let buffer = buffer_state.buffer.read(cx);
             let buffer_state_snapshot = snapshot
@@ -3465,24 +3393,8 @@ impl MultiBuffer {
                 "stale status for buffer {buffer_id:?}"
             );
             status_counts.add(buffer_state_snapshot.status);
-            if buffer_state_snapshot
-                .buffer_snapshot
-                .has_remote_selections()
-            {
-                paths_with_remote_selections.push(buffer_state_snapshot.path_key.clone());
-            }
         }
         assert_eq!(snapshot.buffers.status_counts, status_counts);
-        paths_with_remote_selections.sort();
-        assert_eq!(
-            snapshot
-                .buffers
-                .paths_with_remote_selections
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>(),
-            paths_with_remote_selections
-        );
     }
 }
 
@@ -6700,81 +6612,6 @@ impl MultiBufferSnapshot {
             start_excerpt.buffer_snapshot(self),
             start_excerpt.range.clone(),
         ))
-    }
-
-    pub fn selections_in_range<'a>(
-        &'a self,
-        range: &'a Range<Anchor>,
-        include_local: bool,
-    ) -> impl 'a + Iterator<Item = (ReplicaId, bool, CursorShape, Selection<Anchor>)> {
-        let mut cursor = self.excerpts.cursor::<ExcerptSummary>(());
-        cursor.seek(&range.start.seek_target(self), Bias::Left);
-        let paths_with_remote_selections = &self.buffers.paths_with_remote_selections;
-        let excerpts = iter::from_fn(move || {
-            if !include_local {
-                // Only buffers with selections from another replica can contribute, so jump
-                // to the next one instead of visiting every excerpt in between.
-                let path_key = &cursor.item()?.path_key;
-                let next_path_key = paths_with_remote_selections.iter_from(path_key).next()?;
-                if next_path_key != path_key {
-                    cursor.seek_forward(next_path_key, Bias::Left);
-                }
-            }
-            let excerpt = cursor.item()?;
-            cursor.next();
-            #[cfg(test)]
-            multi_buffer_tests::SELECTIONS_IN_RANGE_STEPS.with(|steps| steps.set(steps.get() + 1));
-            Some(excerpt)
-        });
-        excerpts
-            .take_while(move |excerpt| {
-                let excerpt_start =
-                    Anchor::in_buffer(excerpt.path_key_index, excerpt.range.context.start);
-                excerpt_start.cmp(&range.end, self).is_le()
-            })
-            .flat_map(move |excerpt| {
-                let buffer_snapshot = excerpt.buffer_snapshot(self);
-                let mut query_range = excerpt.range.context.start..excerpt.range.context.end;
-                if let Some(excerpt_anchor) = range.start.excerpt_anchor()
-                    && excerpt.contains(&excerpt_anchor, self)
-                {
-                    query_range.start = excerpt_anchor.text_anchor();
-                }
-                if let Some(excerpt_anchor) = range.end.excerpt_anchor()
-                    && excerpt.contains(&excerpt_anchor, self)
-                {
-                    query_range.end = excerpt_anchor.text_anchor();
-                }
-
-                buffer_snapshot
-                    .selections_in_range(query_range, include_local)
-                    .flat_map(move |(replica_id, line_mode, cursor_shape, selections)| {
-                        selections.map(move |selection| {
-                            let mut start =
-                                Anchor::in_buffer(excerpt.path_key_index, selection.start);
-                            let mut end = Anchor::in_buffer(excerpt.path_key_index, selection.end);
-                            if range.start.cmp(&start, self).is_gt() {
-                                start = range.start;
-                            }
-                            if range.end.cmp(&end, self).is_lt() {
-                                end = range.end;
-                            }
-
-                            (
-                                replica_id,
-                                line_mode,
-                                cursor_shape,
-                                Selection {
-                                    id: selection.id,
-                                    start,
-                                    end,
-                                    reversed: selection.reversed,
-                                    goal: selection.goal,
-                                },
-                            )
-                        })
-                    })
-            })
     }
 
     pub fn show_headers(&self) -> bool {
