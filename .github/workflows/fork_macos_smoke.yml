@@ -8,8 +8,7 @@ name: fork_macos_smoke
 on:
   push:
     branches:
-      - cleanup
-      - slim
+      - main
     paths-ignore:
       - "docs/**"
       - "**.md"
