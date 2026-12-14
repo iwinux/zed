@@ -6139,7 +6139,6 @@ mod tests {
                 "highlights_tree_view",
                 "icon_theme_selector",
                 "image_viewer",
-                "journal",
                 "keymap_editor",
                 "keystroke_input",
                 "language_selector",
