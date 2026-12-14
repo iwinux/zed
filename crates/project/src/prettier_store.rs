@@ -903,7 +903,7 @@ impl PrettierInstance {
 async fn install_prettier_packages(
     fs: &dyn Fs,
     plugins_to_install: HashSet<Arc<str>>,
-    node: NodeRuntime,
+    _node: NodeRuntime,
 ) -> anyhow::Result<()> {
     let packages_to_install = plugins_to_install
         .iter()
@@ -925,14 +925,11 @@ async fn install_prettier_packages(
             .with_context(|| format!("creating default prettier dir {default_prettier_dir:?}"))?,
     }
 
-    log::info!("Installing default prettier and plugins: {packages_to_install:?}");
-    let borrowed_packages = packages_to_install
-        .iter()
-        .map(|package_name| package_name.as_str())
-        .collect::<Vec<_>>();
-    node.npm_install_latest_packages(default_prettier_dir, &borrowed_packages)
-        .await
-        .context("fetching formatter packages")?;
+    // Fork: nothing is installed. Projects use their own Prettier; the default one works only if
+    // the user put Prettier into this directory themselves.
+    log::info!(
+        "Not installing default prettier and plugins {packages_to_install:?} into {default_prettier_dir:?}"
+    );
     anyhow::Ok(())
 }
 
