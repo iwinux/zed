@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+#
+# Launch a built app bundle of the fork on macOS and check what can be checked without a person:
+# the bundle's identity, that it starts and stays up, where it puts its data, and what it logs.
+#
+# Usage: script/fork/macos-smoke <path to .app> [output directory]
+#
+# The output directory gets the log, a screenshot and summary.md. On GitHub Actions the summary
+# is also added to the job summary. Only the process started here is stopped at the end, so this
+# is safe to run next to an installed Zed.
+
+set -uo pipefail
+
+if [[ $# -lt 1 || ! -d "$1" ]]; then
+    echo "Usage: ${0##*/} <path to .app> [output directory]" >&2
+    exit 2
+fi
+
+app_path="$(cd "$1" && pwd)"
+out_dir="${2:-$(mktemp -d)}"
+mkdir -p "$out_dir"
+run_seconds="${SMOKE_RUN_SECONDS:-45}"
+
+expected_identifier="moe.limbo.zed-slim"
+expected_name="Zed Slim"
+data_dir="$HOME/Library/Application Support/zed-slim"
+log_file="$HOME/Library/Logs/zed-slim/zed-slim.log"
+config_dir="$HOME/.config/zed-slim"
+upstream_dirs=(
+    "$HOME/Library/Application Support/Zed"
+    "$HOME/Library/Logs/Zed"
+    "$HOME/.config/zed"
+)
+
+summary="$out_dir/summary.md"
+: > "$summary"
+failures=0
+
+pass() { echo "- ok: $*" | tee -a "$summary"; }
+note() { echo "- note: $*" | tee -a "$summary"; }
+fail() { echo "- FAILED: $*" | tee -a "$summary"; failures=$((failures + 1)); }
+
+echo "## macOS smoke test of $(basename "$app_path")" | tee -a "$summary"
+echo | tee -a "$summary"
+
+plist="$app_path/Contents/Info.plist"
+identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null)
+name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$plist" 2>/dev/null)
+if [[ "$identifier" == "$expected_identifier" ]]; then
+    pass "bundle identifier is \`$identifier\`"
+else
+    fail "bundle identifier is \`$identifier\`, expected \`$expected_identifier\`"
+fi
+if [[ "$name" == "$expected_name" ]]; then
+    pass "bundle name is \`$name\`"
+else
+    fail "bundle name is \`$name\`, expected \`$expected_name\`"
+fi
+
+upstream_before=()
+for dir in "${upstream_dirs[@]}"; do
+    if [[ -e "$dir" ]]; then upstream_before+=("yes"); else upstream_before+=("no"); fi
+done
+log_lines_before=0
+if [[ -f "$log_file" ]]; then
+    log_lines_before=$(wc -l < "$log_file" | tr -d ' ')
+fi
+crash_reports_before=$(ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -c -i '^zed' || true)
+
+project_dir="$(mktemp -d)/smoke-project"
+mkdir -p "$project_dir"
+printf '# Smoke test\n\nOpened by script/fork/macos-smoke.\n' > "$project_dir/notes.md"
+
+"$app_path/Contents/MacOS/zed" "$project_dir/notes.md" > "$out_dir/stdout.log" 2>&1 &
+zed_pid=$!
+echo "Started zed with pid $zed_pid, waiting ${run_seconds}s"
+
+still_running=true
+for ((second = 0; second < run_seconds; second++)); do
+    if ! kill -0 "$zed_pid" 2>/dev/null; then
+        still_running=false
+        break
+    fi
+    sleep 1
+done
+
+if [[ "$still_running" == true ]]; then
+    pass "still running after ${run_seconds}s"
+    if screencapture -x "$out_dir/screenshot.png" 2>/dev/null; then
+        note "screenshot saved as \`screenshot.png\`"
+    else
+        note "no screenshot (screencapture failed)"
+    fi
+    kill "$zed_pid" 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$zed_pid" 2>/dev/null || break
+        sleep 1
+    done
+    kill -9 "$zed_pid" 2>/dev/null
+else
+    wait "$zed_pid"
+    exit_code=$?
+    fail "exited after ${second}s with code $exit_code (code 0 can mean another instance of the fork was already running and took the file)"
+fi
+
+if [[ -d "$data_dir" ]]; then
+    pass "data directory exists: \`$data_dir\`"
+else
+    fail "data directory is missing: \`$data_dir\`"
+fi
+if [[ -d "$config_dir" ]]; then
+    pass "config directory exists: \`$config_dir\`"
+else
+    note "config directory does not exist: \`$config_dir\`"
+fi
+
+index=0
+for dir in "${upstream_dirs[@]}"; do
+    if [[ "${upstream_before[$index]}" == "no" && -e "$dir" ]]; then
+        fail "created a directory that belongs to upstream Zed: \`$dir\`"
+    elif [[ "${upstream_before[$index]}" == "no" ]]; then
+        pass "did not create \`$dir\`"
+    else
+        note "\`$dir\` existed before the run, so it can't be checked"
+    fi
+    index=$((index + 1))
+done
+
+if [[ -f "$log_file" ]]; then
+    tail -n "+$((log_lines_before + 1))" "$log_file" > "$out_dir/zed-slim.log"
+    log_lines=$(wc -l < "$out_dir/zed-slim.log" | tr -d ' ')
+    pass "log written to \`$log_file\` ($log_lines lines in this run)"
+    panic_lines=$(grep -c '[Pp]anic' "$out_dir/zed-slim.log" || true)
+    error_lines=$(grep -c -w 'ERROR' "$out_dir/zed-slim.log" || true)
+    if [[ "$panic_lines" -gt 0 ]]; then
+        fail "$panic_lines log lines mention a panic"
+    else
+        pass "no panic in the log"
+    fi
+    if [[ "$error_lines" -gt 0 ]]; then
+        note "$error_lines ERROR lines in the log (listed below; not counted as a failure)"
+    else
+        pass "no ERROR lines in the log"
+    fi
+else
+    fail "log file is missing: \`$log_file\`"
+fi
+
+crash_reports_after=$(ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -c -i '^zed' || true)
+if [[ "$crash_reports_after" -gt "$crash_reports_before" ]]; then
+    fail "macOS wrote $((crash_reports_after - crash_reports_before)) new crash report(s) for zed"
+    mkdir -p "$out_dir/crash-reports"
+    cp "$HOME/Library/Logs/DiagnosticReports"/[zZ]ed* "$out_dir/crash-reports/" 2>/dev/null
+else
+    pass "no new macOS crash report"
+fi
+
+{
+    echo
+    if [[ -s "$out_dir/zed-slim.log" ]]; then
+        echo "<details><summary>ERROR and panic lines</summary>"
+        echo
+        echo '```'
+        grep -E 'ERROR|[Pp]anic' "$out_dir/zed-slim.log" | head -n 100
+        echo '```'
+        echo
+        echo "</details>"
+    fi
+    if [[ -s "$out_dir/stdout.log" ]]; then
+        echo
+        echo "<details><summary>stdout and stderr (last 60 lines)</summary>"
+        echo
+        echo '```'
+        tail -n 60 "$out_dir/stdout.log"
+        echo '```'
+        echo
+        echo "</details>"
+    fi
+    echo
+    if [[ "$failures" -eq 0 ]]; then
+        echo "**Result: passed.** Not covered: anything that needs a person (LSP, terminal, git panel, debugger, edit prediction)."
+    else
+        echo "**Result: $failures check(s) failed.**"
+    fi
+} | tee -a "$summary"
+
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+fi
+
+echo "Output is in $out_dir"
+[[ "$failures" -eq 0 ]]
