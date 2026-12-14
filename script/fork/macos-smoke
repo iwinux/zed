@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Launch a built app bundle of the fork on macOS and check what can be checked without a person:
-# the bundle's identity, that it starts and stays up, where it puts its data, and what it logs.
+# the bundle's identity, that it starts and stays up, where it puts its data, what it logs, and
+# that opening files of languages with built-in servers downloads nothing.
 #
 # Usage: script/fork/macos-smoke <path to .app> [output directory]
 #
@@ -30,6 +31,17 @@ upstream_dirs=(
     "$HOME/Library/Application Support/Zed"
     "$HOME/Library/Logs/Zed"
     "$HOME/.config/zed"
+)
+
+# What the fork must never fill on its own (docs/fork/plans/2026-12-14.no-forced-installs.md).
+# Prettier is a note until step 3 of that plan stops its install.
+install_dirs=(
+    "$data_dir/languages"
+    "$data_dir/node"
+    "$data_dir/extensions/installed"
+)
+pending_install_dirs=(
+    "$data_dir/prettier"
 )
 
 summary="$out_dir/summary.md"
@@ -65,13 +77,22 @@ log_lines_before=0
 if [[ -f "$log_file" ]]; then
     log_lines_before=$(wc -l < "$log_file" | tr -d ' ')
 fi
+dir_has_content() { [[ -d "$1" && -n "$(ls -A "$1" 2>/dev/null)" ]]; }
+install_before=()
+for dir in "${install_dirs[@]}" "${pending_install_dirs[@]}"; do
+    if dir_has_content "$dir"; then install_before+=("yes"); else install_before+=("no"); fi
+done
 crash_reports_before=$(ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -c -i '^zed' || true)
 
 project_dir="$(mktemp -d)/smoke-project"
 mkdir -p "$project_dir"
 printf '# Smoke test\n\nOpened by script/fork/macos-smoke.\n' > "$project_dir/notes.md"
+printf '{ "opened_by": "script/fork/macos-smoke" }\n' > "$project_dir/data.json"
+printf 'print("opened by script/fork/macos-smoke")\n' > "$project_dir/main.py"
+printf 'export const openedBy: string = "script/fork/macos-smoke";\n' > "$project_dir/index.ts"
 
-"$app_path/Contents/MacOS/zed" "$project_dir/notes.md" > "$out_dir/stdout.log" 2>&1 &
+"$app_path/Contents/MacOS/zed" "$project_dir/notes.md" "$project_dir/data.json" \
+    "$project_dir/main.py" "$project_dir/index.ts" > "$out_dir/stdout.log" 2>&1 &
 zed_pid=$!
 echo "Started zed with pid $zed_pid, waiting ${run_seconds}s"
 
@@ -122,6 +143,24 @@ for dir in "${upstream_dirs[@]}"; do
         pass "did not create \`$dir\`"
     else
         note "\`$dir\` existed before the run, so it can't be checked"
+    fi
+    index=$((index + 1))
+done
+
+index=0
+for dir in "${install_dirs[@]}" "${pending_install_dirs[@]}"; do
+    pending=false
+    for pending_dir in "${pending_install_dirs[@]}"; do
+        [[ "$dir" == "$pending_dir" ]] && pending=true
+    done
+    if [[ "${install_before[$index]}" == "yes" ]]; then
+        note "\`$dir\` had content before the run, so it can't be checked"
+    elif ! dir_has_content "$dir"; then
+        pass "nothing installed into \`$dir\`"
+    elif [[ "$pending" == true ]]; then
+        note "something was installed into \`$dir\` (not stopped yet): $(ls -A "$dir" | head -n 5 | tr '\n' ' ')"
+    else
+        fail "something was installed into \`$dir\`: $(ls -A "$dir" | head -n 5 | tr '\n' ' ')"
     fi
     index=$((index + 1))
 done
@@ -178,7 +217,7 @@ fi
     fi
     echo
     if [[ "$failures" -eq 0 ]]; then
-        echo "**Result: passed.** Not covered: anything that needs a person (LSP, terminal, git panel, debugger, edit prediction)."
+        echo "**Result: passed.** Not covered: anything that needs a person (whether language servers that are installed start, terminal, git panel, debugger, edit prediction)."
     else
         echo "**Result: $failures check(s) failed.**"
     fi
