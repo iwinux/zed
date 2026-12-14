@@ -3242,7 +3242,6 @@ dependencies = [
  "languages",
  "log",
  "lsp",
- "menu",
  "node_runtime",
  "parking_lot",
  "postage",
@@ -3267,7 +3266,6 @@ dependencies = [
  "uuid",
  "workspace",
  "worktree",
- "zed_actions",
  "zed_credentials_provider",
  "zeta_prompt",
  "zlog",
@@ -10166,7 +10164,6 @@ name = "platform_title_bar"
 version = "0.1.0"
 dependencies = [
  "gpui",
- "project",
  "settings",
  "smallvec",
  "theme",
