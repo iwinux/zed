@@ -5712,7 +5712,6 @@ mod tests {
                 "call_hierarchy",
                 "cli",
                 "client",
-                "collab",
                 "command_palette",
                 "console",
                 "debug_panel",
