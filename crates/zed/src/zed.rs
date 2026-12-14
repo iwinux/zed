@@ -6144,7 +6144,6 @@ mod tests {
                 "activity_indicator",
                 "agents_sidebar",
                 "app_menu",
-                "auto_update",
                 "branch_picker",
                 "branches",
                 "buffer_search",

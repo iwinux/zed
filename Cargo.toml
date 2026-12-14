@@ -5,9 +5,6 @@ members = [
     "crates/ai_onboarding",
     "crates/askpass",
     "crates/assets",
-    "crates/auto_update",
-    "crates/auto_update_helper",
-    "crates/auto_update_ui",
     "crates/bench_metrics",
     "crates/benchmarks",
     "crates/breadcrumbs",
@@ -234,8 +231,6 @@ ai_onboarding = { path = "crates/ai_onboarding" }
 askpass = { path = "crates/askpass" }
 assets = { path = "crates/assets" }
 bench_metrics = { path = "crates/bench_metrics" }
-auto_update = { path = "crates/auto_update" }
-auto_update_ui = { path = "crates/auto_update_ui" }
 breadcrumbs = { path = "crates/breadcrumbs" }
 buffer_diff = { path = "crates/buffer_diff" }
 call_hierarchy = { path = "crates/call_hierarchy" }
@@ -760,7 +755,6 @@ sha2 = "0.10"
 shellexpand = "3.1"
 shlex = "2.0"
 similar = "2.7"
-simplelog = { version = "0.12", default-features = false }
 slotmap = "1.0.6"
 smallvec = { version = "1.6", features = ["union", "const_new"] }
 spin = { version = "0.10", default-features = false, features = ["mutex", "spin_mutex", "lock_api"] }
