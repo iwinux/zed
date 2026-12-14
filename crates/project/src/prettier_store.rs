@@ -708,6 +708,25 @@ pub fn prettier_plugins_for_language(
     None
 }
 
+/// Fork: the default Prettier is never installed, so `formatter: "auto"` asks this first and
+/// uses the language server when it returns false. Formatting awaits the same shared start task,
+/// so a Prettier is started at most once for both.
+pub(super) async fn prettier_available(
+    prettier_store: &WeakEntity<PrettierStore>,
+    buffer: &Entity<Buffer>,
+    cx: &mut AsyncApp,
+) -> bool {
+    let Ok(instance_task) = prettier_store.update(cx, |prettier_store, cx| {
+        prettier_store.prettier_instance_for_buffer(buffer, cx)
+    }) else {
+        return false;
+    };
+    match instance_task.await {
+        Some((_, prettier_task)) => prettier_task.await.is_ok(),
+        None => false,
+    }
+}
+
 pub(super) async fn format_with_prettier(
     prettier_store: &WeakEntity<PrettierStore>,
     buffer: &Entity<Buffer>,

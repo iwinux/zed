@@ -1852,7 +1852,19 @@ impl LocalLspStore {
         for formatter in formatters {
             let is_auto = formatter == &Formatter::Auto;
             let formatter = if is_auto {
-                if settings.prettier.allowed {
+                let prettier_store = lsp_store
+                    .read_with(cx, |lsp_store, _| {
+                        lsp_store.prettier_store().map(|store| store.downgrade())
+                    })
+                    .ok()
+                    .flatten();
+                let prettier_available = match &prettier_store {
+                    Some(prettier_store) if settings.prettier.allowed => {
+                        prettier_store::prettier_available(prettier_store, &buffer.handle, cx).await
+                    }
+                    _ => false,
+                };
+                if prettier_available {
                     zlog::trace!(logger => "Formatter set to auto: defaulting to prettier");
                     &Formatter::Prettier
                 } else {
