@@ -1858,13 +1858,18 @@ impl LocalLspStore {
                     })
                     .ok()
                     .flatten();
-                let prettier_available = match &prettier_store {
+                let use_prettier = match &prettier_store {
                     Some(prettier_store) if settings.prettier.allowed => {
-                        prettier_store::prettier_available(prettier_store, &buffer.handle, cx).await
+                        prettier_store::auto_formats_with_prettier(
+                            prettier_store,
+                            &buffer.handle,
+                            cx,
+                        )
+                        .await
                     }
                     _ => false,
                 };
-                if prettier_available {
+                if use_prettier {
                     zlog::trace!(logger => "Formatter set to auto: defaulting to prettier");
                     &Formatter::Prettier
                 } else {

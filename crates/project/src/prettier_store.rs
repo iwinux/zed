@@ -710,12 +710,23 @@ pub fn prettier_plugins_for_language(
 
 /// Fork: the default Prettier is never installed, so `formatter: "auto"` asks this first and
 /// uses the language server when it returns false. Formatting awaits the same shared start task,
-/// so a Prettier is started at most once for both.
-pub(super) async fn prettier_available(
+/// so a Prettier is started at most once for both. Files inside `node_modules` stay with
+/// Prettier, which leaves them unformatted, as upstream does.
+pub(super) async fn auto_formats_with_prettier(
     prettier_store: &WeakEntity<PrettierStore>,
     buffer: &Entity<Buffer>,
     cx: &mut AsyncApp,
 ) -> bool {
+    let in_node_modules = buffer.read_with(cx, |buffer, cx| {
+        File::from_dyn(buffer.file()).is_some_and(|file| {
+            file.abs_path(cx)
+                .components()
+                .any(|component| component.as_os_str() == "node_modules")
+        })
+    });
+    if in_node_modules {
+        return true;
+    }
     let Ok(instance_task) = prettier_store.update(cx, |prettier_store, cx| {
         prettier_store.prettier_instance_for_buffer(buffer, cx)
     }) else {
