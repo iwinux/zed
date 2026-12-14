@@ -1,6 +1,6 @@
 # This fork
 
-This is `iwinux/zed`, a fork of `zed-industries/zed` that aims to be a lean, capable code editor. The goals, decisions and progress live in `docs/fork/`: read the newest relevant plan there before starting work.
+This is `iwinux/zed`, a fork of `zed-industries/zed` that aims to be a lean, capable code editor. The goals, decisions and progress live in `docs/fork/`. Start with `docs/fork/plans/2026-12-14.roadmap.md`: it lists every goal of the fork, its state and the plan that covers it. A plan covers one goal, so a finished plan is not a finished fork; report progress against the roadmap, and update it when a goal's state changes.
 
 * Remotes: `origin` is the fork, `upstream` is Zed. Never push to `upstream` or open PRs/issues against `zed-industries/zed`; `upstream` has its push URL disabled on purpose.
 * Removed, and out of scope: all AI features except edit prediction (agent, assistant, chat/model providers, MCP/context servers, skills), all collaboration (calls, channels, sharing, LiveKit/WebRTC/audio), and `settings_ui` (settings are edited as JSON). Edit prediction stays, along with the crates it needs (listed in the removal-analysis note). Never add a new dependency on a removed crate, and don't add features or UI the user didn't ask for.
