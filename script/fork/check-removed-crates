@@ -35,6 +35,8 @@ REMOVED = {
     "settings_profile_selector", "settings_ui",
     # Small crates the fork doesn't want (Tier 5)
     "feedback", "journal", "theme_importer",
+    # Edit prediction providers other than open_ai_compatible_api
+    "anthropic", "codestral", "copilot", "copilot_chat", "copilot_ui",
 }
 
 # (kept crate, removed crate) -> dependency kinds. Empty since the removal finished;
