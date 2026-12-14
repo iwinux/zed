@@ -13017,7 +13017,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16257adbfaef1ee58b1363bdc0664c9b8e1e30aed86049635fb5f147d065a9c0"
 dependencies = [
  "log",
- "termcolor",
  "time",
 ]
 
@@ -14046,27 +14045,6 @@ dependencies = [
  "gpui",
  "theme",
  "theme_settings",
-]
-
-[[package]]
-name = "theme_importer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "collections",
- "gpui",
- "indexmap",
- "log",
- "palette",
- "serde",
- "serde_json",
- "serde_json_lenient",
- "simplelog",
- "strum",
- "theme",
- "theme_settings",
- "vscode_theme",
 ]
 
 [[package]]
@@ -15452,15 +15430,6 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "settings",
-]
-
-[[package]]
-name = "vscode_theme"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b3666211944f2e6ba2c359bc9efc1891157e910b1b11c3900892ea9f18179d2"
-dependencies = [
- "serde",
 ]
 
 [[package]]
