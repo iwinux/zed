@@ -37,6 +37,9 @@ REMOVED = {
     "feedback", "journal", "theme_importer",
     # Edit prediction providers other than open_ai_compatible_api
     "anthropic", "codestral", "copilot", "copilot_chat", "copilot_ui",
+    # Chrome the fork does without: settings and keys are edited as JSON, and nothing updates it
+    "auto_update", "auto_update_helper", "auto_update_ui", "keymap_editor",
+    "onboarding", "theme_selector",
 }
 
 # (kept crate, removed crate) -> dependency kinds. Empty since the removal finished;
