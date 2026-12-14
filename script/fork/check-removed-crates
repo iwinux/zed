@@ -44,6 +44,8 @@ REMOVED = {
     "onboarding", "theme_selector",
     # Tooling for upstream's user docs, which the fork doesn't carry
     "docs_preprocessor",
+    # Reports to Zed: crash dumps and hang reports
+    "crashes", "hang_telemetry",
 }
 
 # (kept crate, removed crate) -> dependency kinds. Empty since the removal finished;
