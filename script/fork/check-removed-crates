@@ -42,6 +42,8 @@ REMOVED = {
     # Chrome the fork does without: settings and keys are edited as JSON, and nothing updates it
     "auto_update", "auto_update_helper", "auto_update_ui", "keymap_editor",
     "onboarding", "theme_selector",
+    # Tooling for upstream's user docs, which the fork doesn't carry
+    "docs_preprocessor",
 }
 
 # (kept crate, removed crate) -> dependency kinds. Empty since the removal finished;
