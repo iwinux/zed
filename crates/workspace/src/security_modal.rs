@@ -203,8 +203,7 @@ impl Render for SecurityModal {
                         v_flex()
                             .child(Label::new("Restricted Mode prevents:").color(Color::Muted))
                             .child(ListBulletItem::new("Project settings from being applied"))
-                            .child(ListBulletItem::new("Language servers from running"))
-                            .child(ListBulletItem::new("MCP Server integrations from installing")),
+                            .child(ListBulletItem::new("Language servers from running")),
                     )
                     .map(|this| {
                         let Some(trust_label) = trust_label else {
