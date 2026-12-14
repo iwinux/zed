@@ -38,10 +38,7 @@ impl SshRunningKernel {
     ) -> Task<Result<Box<dyn RunningKernel>>> {
         let client = project.read(cx).client();
         let remote_client = project.read(cx).remote_client();
-        let project_id = project
-            .read(cx)
-            .remote_id()
-            .unwrap_or(proto::REMOTE_SERVER_PROJECT_ID);
+        let project_id = proto::REMOTE_SERVER_PROJECT_ID;
 
         window.spawn(cx, async move |cx| {
             let command = kernel_spec

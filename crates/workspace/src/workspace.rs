@@ -11332,6 +11332,38 @@ mod tests {
     use util::path;
     use util::rel_path::rel_path;
 
+    async fn init_remote_project(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) -> (Entity<Project>, Entity<remote::RemoteClient>) {
+        cx.update(|cx| release_channel::init("0.0.0".parse().unwrap(), cx));
+        server_cx.update(|cx| release_channel::init("0.0.0".parse().unwrap(), cx));
+        let app_state = cx.update(AppState::test);
+        let (opts, server_session, connect_guard) =
+            remote::RemoteClient::fake_server(cx, server_cx);
+        cx.update(|cx| remote::MockConnection::set_path_style(&opts, PathStyle::Unix, cx));
+        let ping_handler = server_cx.new(|_| ());
+        server_session.add_request_handler::<proto::Ping, _, _, _>(
+            ping_handler.downgrade(),
+            |_entity, _envelope, _cx| async { Ok(proto::Ack {}) },
+        );
+        drop(connect_guard);
+        let remote_client = remote::RemoteClient::connect_mock(opts, cx).await;
+        let project = cx.update(|cx| {
+            Project::remote(
+                remote_client.clone(),
+                app_state.client.clone(),
+                app_state.node_runtime.clone(),
+                app_state.user_store.clone(),
+                app_state.languages.clone(),
+                app_state.fs.clone(),
+                false,
+                cx,
+            )
+        });
+        (project, remote_client)
+    }
+
     #[test]
     fn test_resize_edge_corners_and_tiling() {
         let shadow_size = theme::CLIENT_SIDE_DECORATION_SHADOW;
@@ -17920,15 +17952,16 @@ mod tests {
         }
 
         #[gpui::test]
-        async fn test_open_url_or_file_resolves_remote_base_path(cx: &mut TestAppContext) {
+        async fn test_open_url_or_file_resolves_remote_base_path(
+            cx: &mut TestAppContext,
+            server_cx: &mut TestAppContext,
+        ) {
             init_test(cx);
             cx.update(register_project_item::<TestPngItemView>);
 
-            let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+            let (project, _remote_client) = init_remote_project(cx, server_cx).await;
             let worktree = project.update(cx, |project, cx| {
-                let worktree = project.add_test_remote_worktree("/remote/project", cx);
-                project.mark_as_collab_for_testing();
-                worktree
+                project.add_test_remote_worktree("/remote/project", cx)
             });
             let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
             let (workspace, cx) =
