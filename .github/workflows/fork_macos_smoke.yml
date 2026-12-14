@@ -69,6 +69,15 @@ jobs:
           key: fork-macos-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: fork-macos-cargo-
 
+      # script/bundle-mac reads the first line of `cargo bundle --help` to see whether cargo-bundle
+      # is installed. If that is the run's first cargo call, the line is rustup installing the
+      # toolchain, and the script then fails trying to install a cargo-bundle the cache restored.
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install || true
+          cargo --version
+          cargo -q bundle --help 2>&1 | head -n 1 || true
+
       - name: Build and bundle (debug)
         run: ./script/bundle-mac -d aarch64-apple-darwin
 
