@@ -21,7 +21,6 @@ use cloud_llm_client::{
     ZED_VERSION_HEADER_NAME,
 };
 use collections::{HashMap, HashSet};
-use credentials_provider::CredentialsProvider;
 use db::kvp::{Dismissable, KeyValueStore};
 use edit_prediction_context::{RelatedExcerptStore, RelatedExcerptStoreEvent, RelatedFile};
 use edit_prediction_types::EditPredictionRequestTrigger;
@@ -80,11 +79,8 @@ pub mod data_collection;
 pub mod example_spec;
 pub mod fim;
 mod license_detection;
-pub mod mercury;
 pub mod metrics;
-pub mod ollama;
 mod onboarding_modal;
-pub mod open_ai_response;
 mod prediction;
 pub mod sweep_prompt;
 
@@ -101,7 +97,6 @@ use crate::cursor_excerpt::expand_context_syntactically_then_linewise;
 use crate::data_collection::{CapturedPredictionContext, capture_prediction_context};
 use crate::example_spec::RecentFile;
 use crate::license_detection::LicenseDetectionWatcher;
-use crate::mercury::Mercury;
 pub use crate::metrics::{KeptRateResult, compute_kept_rate};
 use crate::onboarding_modal::ZedPredictModal;
 use crate::prediction::EditPredictionResult;
@@ -177,7 +172,6 @@ pub struct EditPredictionStore {
     request_backoff_until: Option<Instant>,
     preferred_experiment: Option<String>,
     available_experiments: Vec<String>,
-    pub mercury: Mercury,
     legacy_data_collection_enabled: bool,
     reject_predictions_tx: mpsc::UnboundedSender<EditPredictionRejectionPayload>,
     settled_predictions_tx: mpsc::UnboundedSender<Instant>,
@@ -185,7 +179,6 @@ pub struct EditPredictionStore {
     rated_predictions: HashSet<EditPredictionId>,
     #[cfg(test)]
     settled_event_callback: Option<Box<dyn Fn(EditPredictionId, String)>>,
-    credentials_provider: Arc<dyn CredentialsProvider>,
 }
 
 pub(crate) struct EditPredictionRejectionPayload {
@@ -198,7 +191,6 @@ pub enum EditPredictionModel {
     Zeta,
     Fim { format: EditPredictionPromptFormat },
     SweepPrompt,
-    Mercury,
 }
 
 pub struct EditPredictionModelInput {
@@ -1038,7 +1030,6 @@ impl EditPredictionStore {
             }
         });
 
-        let credentials_provider = zed_credentials_provider::global(cx);
 
         let this = Self {
             projects: HashMap::default(),
@@ -1053,7 +1044,6 @@ impl EditPredictionStore {
             request_backoff_until: None,
             preferred_experiment: None,
             available_experiments: Vec::new(),
-            mercury: Mercury::new(cx),
             legacy_data_collection_enabled,
 
             reject_predictions_tx: reject_tx,
@@ -1063,7 +1053,6 @@ impl EditPredictionStore {
             #[cfg(test)]
             settled_event_callback: None,
 
-            credentials_provider,
         };
 
         this
@@ -1190,12 +1179,9 @@ impl EditPredictionStore {
         .detach_and_log_err(cx);
     }
 
-    pub fn icons(&self, cx: &App) -> edit_prediction_types::EditPredictionIconSet {
+    pub fn icons(&self, _cx: &App) -> edit_prediction_types::EditPredictionIconSet {
         use ui::IconName;
         match self.edit_prediction_model {
-            EditPredictionModel::Mercury => {
-                edit_prediction_types::EditPredictionIconSet::new(IconName::Inception)
-            }
             EditPredictionModel::Zeta => {
                 edit_prediction_types::EditPredictionIconSet::new(IconName::ZedPredict)
                     .with_disabled(IconName::ZedPredictDisabled)
@@ -1204,25 +1190,9 @@ impl EditPredictionStore {
                     .with_error(IconName::ZedPredictError)
             }
             EditPredictionModel::Fim { .. } | EditPredictionModel::SweepPrompt => {
-                let settings = &all_language_settings(None, cx).edit_predictions;
-                match settings.provider {
-                    EditPredictionProvider::Ollama => {
-                        edit_prediction_types::EditPredictionIconSet::new(IconName::AiOllama)
-                    }
-                    _ => {
-                        edit_prediction_types::EditPredictionIconSet::new(IconName::AiOpenAiCompat)
-                    }
-                }
+                edit_prediction_types::EditPredictionIconSet::new(IconName::AiOpenAiCompat)
             }
         }
-    }
-
-    pub fn has_mercury_api_token(&self, cx: &App) -> bool {
-        self.mercury.api_token.read(cx).has_key()
-    }
-
-    pub fn mercury_has_payment_required_error(&self) -> bool {
-        self.mercury.has_payment_required_error()
     }
 
     pub fn clear_history(&mut self) {
@@ -1834,17 +1804,10 @@ impl EditPredictionStore {
         }
 
         match self.edit_prediction_model {
-            EditPredictionModel::Mercury => {
-                mercury::edit_prediction_accepted(
-                    current_prediction.prediction.id,
-                    self.client.http_client(),
-                    cx,
-                );
-            }
             EditPredictionModel::Zeta => {
                 let is_cloud = !matches!(
                     all_language_settings(None, cx).edit_predictions.provider,
-                    EditPredictionProvider::Ollama | EditPredictionProvider::OpenAiCompatibleApi
+                    EditPredictionProvider::OpenAiCompatibleApi
                 );
                 if is_cloud {
                     zeta::edit_prediction_accepted(self, current_prediction, cx)
@@ -2238,7 +2201,7 @@ impl EditPredictionStore {
             EditPredictionModel::Zeta => {
                 let is_cloud = !matches!(
                     all_language_settings(None, cx).edit_predictions.provider,
-                    EditPredictionProvider::Ollama | EditPredictionProvider::OpenAiCompatibleApi
+                    EditPredictionProvider::OpenAiCompatibleApi
                 );
 
                 if is_cloud {
@@ -2261,15 +2224,6 @@ impl EditPredictionStore {
                         })
                         .log_err();
                 }
-            }
-            EditPredictionModel::Mercury => {
-                mercury::edit_prediction_rejected(
-                    prediction_id,
-                    was_shown,
-                    reason,
-                    self.client.http_client(),
-                    cx,
-                );
             }
             EditPredictionModel::SweepPrompt | EditPredictionModel::Fim { .. } => {}
         }
@@ -2482,10 +2436,7 @@ fn currently_following(project: &Entity<Project>, cx: &App) -> bool {
 
 fn is_ep_store_provider(provider: EditPredictionProvider) -> bool {
     match provider {
-        EditPredictionProvider::Zed
-        | EditPredictionProvider::Mercury
-        | EditPredictionProvider::Ollama
-        | EditPredictionProvider::OpenAiCompatibleApi => true,
+        EditPredictionProvider::Zed | EditPredictionProvider::OpenAiCompatibleApi => true,
         EditPredictionProvider::None => false,
     }
 }
@@ -2505,8 +2456,7 @@ impl EditPredictionStore {
     ) {
         let (needs_acceptance_tracking, max_pending_predictions) =
             match all_language_settings(None, cx).edit_predictions.provider {
-                EditPredictionProvider::Zed | EditPredictionProvider::Mercury => (true, 2),
-                EditPredictionProvider::Ollama => (false, 1),
+                EditPredictionProvider::Zed => (true, 2),
                 EditPredictionProvider::OpenAiCompatibleApi => (false, 2),
                 EditPredictionProvider::None => {
                     log::error!("queue_prediction_refresh called with non-store provider");
@@ -2740,7 +2690,7 @@ impl EditPredictionStore {
         let is_cloud_zeta = matches!(self.edit_prediction_model, EditPredictionModel::Zeta)
             && !matches!(
                 all_language_settings(None, cx).edit_predictions.provider,
-                EditPredictionProvider::Ollama | EditPredictionProvider::OpenAiCompatibleApi
+                EditPredictionProvider::OpenAiCompatibleApi
             );
         if is_cloud_zeta && !self.client.cloud_client().has_credentials() {
             return Task::ready(Ok(None));
@@ -2899,10 +2849,6 @@ impl EditPredictionStore {
             }
             EditPredictionModel::Fim { format } => fim::request_prediction(inputs, format, cx),
             EditPredictionModel::SweepPrompt => sweep_prompt::request_prediction(inputs, cx),
-            EditPredictionModel::Mercury => {
-                self.mercury
-                    .request_prediction(inputs, self.credentials_provider.clone(), cx)
-            }
         };
 
         task
@@ -3471,7 +3417,7 @@ pub fn should_show_upsell_modal(cx: &App) -> bool {
 }
 
 /// Returns whether the user is set up to use Zed's hosted edit predictions but their plan
-/// doesn't include them. Other providers, including Ollama and OpenAI-compatible servers that
+/// doesn't include them. Other providers, including OpenAI-compatible servers that
 /// run Zeta, don't go through Zed's servers and are unaffected.
 pub fn zed_edit_predictions_excluded_from_plan(user_store: &UserStore, cx: &App) -> bool {
     all_language_settings(None, cx).edit_predictions.provider == EditPredictionProvider::Zed

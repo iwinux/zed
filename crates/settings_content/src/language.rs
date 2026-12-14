@@ -94,18 +94,14 @@ pub enum EditPredictionProvider {
     #[default]
     None,
     Zed,
-    Ollama,
     OpenAiCompatibleApi,
-    Mercury,
 }
 
 impl EditPredictionProvider {
     pub fn display_name(&self) -> Option<&'static str> {
         match self {
             EditPredictionProvider::Zed => Some("Zed AI"),
-            EditPredictionProvider::Mercury => Some("Mercury"),
             EditPredictionProvider::None => None,
-            EditPredictionProvider::Ollama => Some("Ollama"),
             EditPredictionProvider::OpenAiCompatibleApi => Some("OpenAI-Compatible API"),
         }
     }
@@ -147,14 +143,10 @@ pub struct EditPredictionSettingsContent {
     /// The mode used to display edit predictions in the buffer.
     /// Provider support required.
     pub mode: Option<EditPredictionsMode>,
-    /// Settings specific to Ollama.
-    pub ollama: Option<OllamaEditPredictionSettingsContent>,
     /// Settings specific to using custom OpenAI-compatible servers for edit prediction.
     pub open_ai_compatible_api: Option<CustomEditPredictionProviderSettingsContent>,
     /// Settings specific to Zed's Edit Predictions provider.
     pub zed: Option<ZedEditPredictionSettingsContent>,
-    /// Settings specific to the Mercury Edit Predictions provider.
-    pub mercury: Option<MercuryEditPredictionSettingsContent>,
     /// Controls whether Zed may collect training data when using Zed's Edit Predictions.
     /// Data is only ever captured for files in projects that are detected as open source.
     ///
@@ -226,68 +218,6 @@ pub enum EditPredictionPromptFormatContent {
 #[with_fallible_options]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
 pub struct ZedEditPredictionSettingsContent {
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 0
-    pub prediction_debounce: Option<DelayMs>,
-}
-
-/// Settings specific to the Mercury Edit Predictions provider.
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct MercuryEditPredictionSettingsContent {
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 0
-    pub prediction_debounce: Option<DelayMs>,
-}
-
-/// Ollama model name for edit predictions.
-#[with_fallible_options]
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
-#[serde(transparent)]
-pub struct OllamaModelName(pub String);
-
-impl AsRef<str> for OllamaModelName {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for OllamaModelName {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
-
-impl From<OllamaModelName> for String {
-    fn from(value: OllamaModelName) -> Self {
-        value.0
-    }
-}
-
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct OllamaEditPredictionSettingsContent {
-    /// Model to use for completions.
-    ///
-    /// Default: none
-    pub model: Option<OllamaModelName>,
-    /// Maximum tokens to generate for FIM models and self-hosted Sweep rewrite responses.
-    ///
-    /// Default: 256
-    pub max_output_tokens: Option<u32>,
-    /// Api URL to use for completions.
-    ///
-    /// Default: "http://localhost:11434"
-    pub api_url: Option<String>,
-
-    /// The prompt format to use for completions. Set to `""` to have the format be derived from the model name.
-    ///
-    /// Default: ""
-    pub prompt_format: Option<EditPredictionPromptFormatContent>,
     /// The debounce delay in milliseconds before automatically requesting a prediction
     /// after typing stops. Set to 0 to request predictions immediately.
     ///

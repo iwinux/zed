@@ -3127,7 +3127,7 @@ async fn test_free_plan_edit_predictions_ended_for_zed_provider(cx: &mut TestApp
     assert!(!notice_shown(cx));
 
     // Local Zeta models don't go through Zed's servers.
-    set_provider(Some(EditPredictionProvider::Ollama), cx);
+    set_provider(Some(EditPredictionProvider::OpenAiCompatibleApi), cx);
     set_plan_and_usage(Plan::ZedFree, 250, cx);
     assert!(!excluded_from_plan(cx));
     assert!(!notice_shown(cx));

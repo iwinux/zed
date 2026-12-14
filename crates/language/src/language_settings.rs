@@ -526,14 +526,10 @@ pub struct EditPredictionSettings {
     pub disabled_globs: Vec<DisabledGlob>,
     /// Configures how edit predictions are displayed in the buffer.
     pub mode: settings::EditPredictionsMode,
-    /// Settings specific to Ollama.
-    pub ollama: Option<OpenAiCompatibleEditPredictionSettings>,
     /// Settings specific to using custom OpenAI-compatible servers for edit prediction.
     pub open_ai_compatible_api: Option<OpenAiCompatibleEditPredictionSettings>,
     /// Settings specific to Zed's Edit Predictions provider.
     pub zed: ZedEditPredictionSettings,
-    /// Settings specific to the Mercury Edit Predictions provider.
-    pub mercury: MercuryEditPredictionSettings,
     /// Controls whether training data collection is enabled.
     ///
     /// `Default` means the value stored in the legacy KV store is used as a fallback,
@@ -557,16 +553,11 @@ impl EditPredictionSettings {
     /// Returns the configured debounce delay for the given provider.
     pub fn debounce_for(&self, provider: settings::EditPredictionProvider) -> Duration {
         let delay = match provider {
-            settings::EditPredictionProvider::Ollama => self
-                .ollama
-                .as_ref()
-                .map_or_else(DelayMs::default, |settings| settings.prediction_debounce),
             settings::EditPredictionProvider::OpenAiCompatibleApi => self
                 .open_ai_compatible_api
                 .as_ref()
                 .map_or_else(DelayMs::default, |settings| settings.prediction_debounce),
             settings::EditPredictionProvider::Zed => self.zed.prediction_debounce,
-            settings::EditPredictionProvider::Mercury => self.mercury.prediction_debounce,
             settings::EditPredictionProvider::None => DelayMs::default(),
         };
         Duration::from_millis(delay.0)
@@ -575,7 +566,7 @@ impl EditPredictionSettings {
     /// Returns the configured debounce delay for the active prediction delegate.
     ///
     /// The Zed edit-prediction delegate handles multiple settings providers
-    /// (Zed, Mercury, Ollama, OpenAI-compatible), so it is identified by name
+    /// (Zed, OpenAI-compatible), so it is identified by name
     /// and then uses the currently configured provider to resolve the delay.
     pub fn debounce_for_delegate(&self, delegate_name: &str) -> Duration {
         match delegate_name {
@@ -597,20 +588,13 @@ pub struct ZedEditPredictionSettings {
     pub prediction_debounce: DelayMs,
 }
 
-/// Settings specific to the Mercury Edit Predictions provider.
-#[derive(Clone, Debug, Default)]
-pub struct MercuryEditPredictionSettings {
-    /// Automatic prediction debounce delay.
-    pub prediction_debounce: DelayMs,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct OpenAiCompatibleEditPredictionSettings {
     /// Model to use for completions.
     pub model: String,
     /// Maximum tokens to generate.
     pub max_output_tokens: u32,
-    /// Custom API URL to use for Ollama.
+    /// Custom API URL to use.
     pub api_url: Arc<str>,
     /// The prompt format to use for completions. When `None`, the format
     /// will be derived from the model name at request time.
@@ -922,17 +906,6 @@ impl settings::Settings for AllLanguageSettings {
             .iter()
             .collect();
 
-        let ollama = edit_predictions.ollama.unwrap();
-        let ollama_settings = ollama
-            .model
-            .filter(|model| !model.0.is_empty())
-            .map(|model| OpenAiCompatibleEditPredictionSettings {
-                model: model.0,
-                max_output_tokens: ollama.max_output_tokens.unwrap(),
-                api_url: ollama.api_url.unwrap().into(),
-                prompt_format: ollama.prompt_format.unwrap().into(),
-                prediction_debounce: ollama.prediction_debounce.unwrap(),
-            });
         let openai_compatible_settings = edit_predictions.open_ai_compatible_api.unwrap();
         let openai_compatible_settings = openai_compatible_settings
             .model
@@ -950,7 +923,6 @@ impl settings::Settings for AllLanguageSettings {
                 prediction_debounce: openai_compatible_settings.prediction_debounce.unwrap(),
             });
         let zed_settings = edit_predictions.zed.unwrap();
-        let mercury_settings = edit_predictions.mercury.unwrap();
 
         let mut file_types: FxHashMap<Arc<str>, (GlobSet, Vec<String>)> = FxHashMap::default();
 
@@ -1001,13 +973,9 @@ impl settings::Settings for AllLanguageSettings {
                     })
                     .collect(),
                 mode: edit_predictions_mode,
-                ollama: ollama_settings,
                 open_ai_compatible_api: openai_compatible_settings,
                 zed: ZedEditPredictionSettings {
                     prediction_debounce: zed_settings.prediction_debounce.unwrap(),
-                },
-                mercury: MercuryEditPredictionSettings {
-                    prediction_debounce: mercury_settings.prediction_debounce.unwrap(),
                 },
                 allow_data_collection: edit_predictions.allow_data_collection.unwrap_or_default(),
             },

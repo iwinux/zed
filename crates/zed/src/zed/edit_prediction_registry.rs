@@ -114,12 +114,8 @@ fn edit_prediction_provider_config_for_settings(cx: &App) -> Option<EditPredicti
         EditPredictionProvider::Zed => {
             Some(EditPredictionProviderConfig::Zed(EditPredictionModel::Zeta))
         }
-        EditPredictionProvider::Ollama | EditPredictionProvider::OpenAiCompatibleApi => {
-            let custom_settings = if provider == EditPredictionProvider::Ollama {
-                settings.ollama.as_ref()?
-            } else {
-                settings.open_ai_compatible_api.as_ref()?
-            };
+        EditPredictionProvider::OpenAiCompatibleApi => {
+            let custom_settings = settings.open_ai_compatible_api.as_ref()?;
 
             let mut format = custom_settings.prompt_format;
             if format == EditPredictionPromptFormat::Infer {
@@ -143,10 +139,6 @@ fn edit_prediction_provider_config_for_settings(cx: &App) -> Option<EditPredicti
                 ))
             }
         }
-
-        EditPredictionProvider::Mercury => Some(EditPredictionProviderConfig::Zed(
-            EditPredictionModel::Mercury,
-        )),
     }
 }
 
@@ -162,7 +154,6 @@ impl EditPredictionProviderConfig {
                 EditPredictionModel::Zeta => "Zeta",
                 EditPredictionModel::Fim { .. } => "FIM",
                 EditPredictionModel::SweepPrompt => "Sweep Prompt",
-                EditPredictionModel::Mercury => "Mercury",
             },
         }
     }
@@ -312,7 +303,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_ollama_provider_routes_to_fim_model(cx: &mut TestAppContext) {
+    async fn test_qwen_model_routes_to_fim_model(cx: &mut TestAppContext) {
         let app_state = cx.update(|cx| {
             let app_state = AppState::test(cx);
             client::init(&app_state.client, cx);
@@ -325,13 +316,17 @@ mod tests {
                 store.update_user_settings(cx, |settings| {
                     settings.project.all_languages.edit_predictions =
                         Some(settings::EditPredictionSettingsContent {
-                            provider: Some(EditPredictionProvider::Ollama),
-                            ollama: Some(settings::OllamaEditPredictionSettingsContent {
-                                api_url: Some("http://localhost:11434".to_string()),
-                                model: Some("qwen2.5-coder:3b".to_string().into()),
-                                prompt_format: Some(EditPredictionPromptFormatContent::Infer),
-                                ..Default::default()
-                            }),
+                            provider: Some(EditPredictionProvider::OpenAiCompatibleApi),
+                            open_ai_compatible_api: Some(
+                                settings::CustomEditPredictionProviderSettingsContent {
+                                    api_url: Some(
+                                        "http://localhost:11434/v1/completions".to_string(),
+                                    ),
+                                    model: Some("qwen2.5-coder:3b".to_string()),
+                                    prompt_format: Some(EditPredictionPromptFormatContent::Infer),
+                                    ..Default::default()
+                                },
+                            ),
                             ..Default::default()
                         });
                 });

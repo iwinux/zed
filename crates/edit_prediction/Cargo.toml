@@ -26,7 +26,6 @@ cloud_api_client.workspace = true
 cloud_api_types.workspace = true
 cloud_llm_client = { workspace = true, features = ["predict-edits"] }
 collections.workspace = true
-credentials_provider.workspace = true
 db.workspace = true
 edit_prediction_types.workspace = true
 edit_prediction_context.workspace = true
@@ -43,8 +42,6 @@ language_model.workspace = true
 log.workspace = true
 lsp.workspace = true
 menu.workspace = true
-ollama.workspace = true
-open_ai.workspace = true
 postage.workspace = true
 project.workspace = true
 pulldown-cmark.workspace = true

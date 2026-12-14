@@ -49,7 +49,6 @@ pub fn request_prediction(
     let request_start = cx.background_executor().now();
 
     let Some(settings) = (match provider {
-        settings::EditPredictionProvider::Ollama => settings.ollama.clone(),
         settings::EditPredictionProvider::OpenAiCompatibleApi => {
             settings.open_ai_compatible_api.clone()
         }
@@ -106,7 +105,6 @@ pub fn request_prediction(
         let max_tokens = settings.max_output_tokens;
 
         let (response_text, request_id) = open_ai_compatible::send_custom_server_request(
-            provider,
             &settings,
             prompt,
             max_tokens,
@@ -168,7 +166,7 @@ pub fn request_prediction(
     })
 }
 
-/// Infers the FIM prompt format from an Ollama/OpenAI-compatible model name.
+/// Infers the FIM prompt format from an OpenAI-compatible model name.
 /// Returns `None` if the model isn't a known FIM-capable model.
 pub fn infer_prompt_format(model: &str) -> Option<EditPredictionPromptFormat> {
     let model_base = model.split(':').next().unwrap_or(model);

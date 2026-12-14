@@ -65,7 +65,6 @@ pub(crate) fn request_prediction_with_zeta(
     let settings = &all_language_settings(None, cx).edit_predictions;
     let provider = settings.provider;
     let custom_server_settings = match provider {
-        settings::EditPredictionProvider::Ollama => settings.ollama.clone(),
         settings::EditPredictionProvider::OpenAiCompatibleApi => {
             settings.open_ai_compatible_api.clone()
         }
@@ -276,7 +275,6 @@ pub(crate) fn request_prediction_with_zeta(
                             ];
 
                             let (response_text, request_id) = send_custom_server_request(
-                                provider,
                                 custom_settings,
                                 prompt,
                                 max_tokens,
@@ -304,7 +302,6 @@ pub(crate) fn request_prediction_with_zeta(
                             let prompt = format!("{prompt}{prefill}");
 
                             let (response_text, request_id) = send_custom_server_request(
-                                provider,
                                 custom_settings,
                                 prompt,
                                 max_tokens,

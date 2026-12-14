@@ -50,7 +50,6 @@ pub fn request_prediction(
     let settings = &all_language_settings(None, cx).edit_predictions;
     let provider = settings.provider;
     let Some(custom_settings) = (match provider {
-        settings::EditPredictionProvider::Ollama => settings.ollama.clone(),
         settings::EditPredictionProvider::OpenAiCompatibleApi => {
             settings.open_ai_compatible_api.clone()
         }
@@ -138,7 +137,6 @@ pub fn request_prediction(
     let current_window = prompt_input.current_window;
     let request_task: Task<Result<(String, String, Instant)>> = cx.background_spawn(async move {
         let (response_text, request_id) = open_ai_compatible::send_custom_server_request(
-            provider,
             &custom_settings,
             prompt,
             custom_settings.max_output_tokens,
