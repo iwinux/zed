@@ -264,9 +264,6 @@ pub fn deserialize_operation(message: proto::Operation) -> Result<crate::Operati
                         .collect(),
                 }))
             }
-            proto::operation::Variant::UpdateSelections(_) => {
-                anyhow::bail!("selection updates are not supported")
-            }
             proto::operation::Variant::UpdateDiagnostics(message) => {
                 crate::Operation::UpdateDiagnostics {
                     lamport_timestamp: clock::Lamport {
@@ -460,10 +457,6 @@ pub fn lamport_timestamp_for_operation(operation: &proto::Operation) -> Option<c
             value = op.lamport_timestamp;
         }
         proto::operation::Variant::UpdateDiagnostics(op) => {
-            replica_id = op.replica_id;
-            value = op.lamport_timestamp;
-        }
-        proto::operation::Variant::UpdateSelections(op) => {
             replica_id = op.replica_id;
             value = op.lamport_timestamp;
         }

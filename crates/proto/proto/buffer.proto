@@ -33,11 +33,6 @@ message OpenBufferByPath {
   string path = 3;
 }
 
-message OpenBufferById {
-  uint64 project_id = 1;
-  uint64 id = 2;
-}
-
 message UpdateBufferFile {
   uint64 project_id = 1;
   uint64 buffer_id = 2;
@@ -80,15 +75,6 @@ message ReloadBuffers {
 
 message ReloadBuffersResponse {
   ProjectTransaction transaction = 1;
-}
-
-message SynchronizeBuffers {
-  uint64 project_id = 1;
-  repeated BufferVersion buffers = 2;
-}
-
-message SynchronizeBuffersResponse {
-  repeated BufferVersion buffers = 1;
 }
 
 message BufferVersion {
@@ -140,7 +126,6 @@ message Operation {
   oneof variant {
     Edit edit = 1;
     Undo undo = 2;
-    UpdateSelections update_selections = 3;
     UpdateDiagnostics update_diagnostics = 4;
     UpdateCompletionTriggers update_completion_triggers = 5;
     UpdateLineEnding update_line_ending = 6;
@@ -159,14 +144,6 @@ message Operation {
     uint32 lamport_timestamp = 2;
     repeated VectorClockEntry version = 3;
     repeated UndoCount counts = 4;
-  }
-
-  message UpdateSelections {
-    uint32 replica_id = 1;
-    uint32 lamport_timestamp = 2;
-    repeated Selection selections = 3;
-    bool line_mode = 4;
-    CursorShape cursor_shape = 5;
   }
 
   message UpdateCompletionTriggers {
@@ -202,30 +179,6 @@ message LamportTimestamp {
 message Range {
   uint64 start = 1;
   uint64 end = 2;
-}
-
-message Selection {
-  uint64 id = 1;
-  EditorAnchor start = 2;
-  EditorAnchor end = 3;
-  bool reversed = 4;
-}
-
-message EditorAnchor {
-  optional uint64 excerpt_id = 1;
-  Anchor anchor = 2;
-}
-
-message PathKey {
-  optional uint64 sort_prefix = 1;
-  string path = 2;
-}
-
-enum CursorShape {
-  CursorBar = 0;
-  CursorBlock = 1;
-  CursorUnderscore = 2;
-  CursorHollow = 3;
 }
 
 message UpdateDiagnostics {
