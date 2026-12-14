@@ -175,6 +175,12 @@ pub fn test_settings() -> &'static str {
             serde_json::json!({ "telemetry": { "diagnostics": true, "metrics": true } }),
             &mut value,
         );
+        // The fork has no edit prediction provider by default. Tests keep upstream's default,
+        // because the edit prediction tests rely on it.
+        util::merge_non_null_json_value_into(
+            serde_json::json!({ "edit_predictions": { "provider": "zed" } }),
+            &mut value,
+        );
         value.as_object_mut().unwrap().remove("languages");
         serde_json::to_string(&value).unwrap()
     });
