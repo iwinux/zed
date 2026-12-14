@@ -1046,7 +1046,7 @@ pub struct NodeBinarySettings {
     pub path: Option<String>,
     /// The path to the npm binary Zed should use (defaults to `.path/../npm`).
     pub npm_path: Option<String>,
-    /// If enabled, Zed will download its own copy of Node.
+    /// If enabled, Zed won't look for Node on `$PATH` and uses only `path`.
     pub ignore_system_version: Option<bool>,
 }
 

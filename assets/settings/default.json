@@ -2059,10 +2059,9 @@
   //
   // Note: changing this setting currently requires restarting Zed.
   "node": {
-    // By default, Zed will look for `node` and `npm` on your `$PATH`, and use the
-    // existing executables if their version is recent enough. Set this to `true`
-    // to prevent this, and force Zed to always download and install its own
-    // version of Node.
+    // Zed looks for `node` and `npm` on your `$PATH`, and uses them if their
+    // version is recent enough. It never downloads Node. Set this to `true` to
+    // skip `$PATH`; Node is then used only if `path` is set.
     "ignore_system_version": false,
     // You can also specify alternative paths to Node and NPM. If you specify
     // `path`, but not `npm_path`, Zed will assume that `npm` is located at

@@ -568,7 +568,8 @@ impl LocalLspStore {
             settings,
             toolchain.clone(),
             delegate.clone(),
-            true,
+            // Fork: language servers come from the user's machine, never from a download.
+            false,
             wait_until_worktree_trust,
             cx,
         );
