@@ -903,6 +903,8 @@ impl EditorElement {
         });
     }
 
+    // The anchors are only read by `layout_debug_ranges`.
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))]
     fn layout_selections(
         &self,
         start_anchor: Anchor,
