@@ -794,9 +794,12 @@ impl nodejs::Host for WasmState {
         package_name: String,
         version: String,
     ) -> wasmtime::Result<Result<(), String>> {
-        self.capability_granter
+        if let Err(error) = self
+            .capability_granter
             .grant_npm_install_package(&package_name)
-            .into_wasmtime_result()?;
+        {
+            return Err(error).to_wasmtime_result();
+        }
 
         self.host
             .node_runtime
