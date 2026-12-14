@@ -34,14 +34,14 @@ upstream_dirs=(
 )
 
 # What the fork must never fill on its own (docs/fork/plans/2026-12-14.no-forced-installs.md).
-# Prettier is a note until step 3 of that plan stops its install.
 install_dirs=(
     "$data_dir/languages"
     "$data_dir/node"
+    "$data_dir/prettier"
     "$data_dir/extensions/installed"
 )
+# npm writes its logs here for any command, so content is only reported.
 pending_install_dirs=(
-    "$data_dir/prettier"
     "$data_dir/node/cache"
 )
 
@@ -79,11 +79,13 @@ if [[ -f "$log_file" ]]; then
     log_lines_before=$(wc -l < "$log_file" | tr -d ' ')
 fi
 # `node/cache` is npm's cache, which the fork creates whenever it uses the system's Node; a
-# downloaded Node would appear next to it. npm only fills the cache when something is installed,
-# so its content is reported with Prettier.
+# downloaded Node would appear next to it. `prettier_server.js` is written from the app itself;
+# an installed Prettier would appear next to it.
 dir_entries() {
     if [[ "$1" == "$data_dir/node" ]]; then
         ls -A "$1" 2>/dev/null | grep -v -x 'cache'
+    elif [[ "$1" == "$data_dir/prettier" ]]; then
+        ls -A "$1" 2>/dev/null | grep -v -x 'prettier_server.js'
     else
         ls -A "$1" 2>/dev/null
     fi
@@ -169,7 +171,7 @@ for dir in "${install_dirs[@]}" "${pending_install_dirs[@]}"; do
     elif ! dir_has_content "$dir"; then
         pass "nothing installed into \`$dir\`"
     elif [[ "$pending" == true ]]; then
-        note "something was installed into \`$dir\` (not stopped yet): $(dir_entries "$dir" | head -n 5 | tr '\n' ' ')"
+        note "\`$dir\` has content: $(dir_entries "$dir" | head -n 5 | tr '\n' ' ')"
     else
         fail "something was installed into \`$dir\`: $(dir_entries "$dir" | head -n 5 | tr '\n' ' ')"
     fi
