@@ -463,9 +463,9 @@ impl ExtensionStore {
 
         cx.spawn(async move |this, cx| {
             initial_index_load.await;
+            // Fork: installed extensions are upgraded from the extensions page only.
             this.update(cx, |this, cx| this.auto_install_extensions(cx))
                 .ok();
-            this.update(cx, |this, cx| this.check_for_updates(cx)).ok();
         })
         .detach();
 
