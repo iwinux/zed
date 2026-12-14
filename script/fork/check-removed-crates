@@ -33,6 +33,8 @@ REMOVED = {
     "livekit_client",
     # Settings UI
     "settings_profile_selector", "settings_ui",
+    # Small crates the fork doesn't want (Tier 5)
+    "feedback", "journal", "theme_importer",
 }
 
 # (kept crate, removed crate) -> dependency kinds. Empty since the removal finished;
