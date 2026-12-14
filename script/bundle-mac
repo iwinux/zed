@@ -280,6 +280,8 @@ function sign_app_binaries() {
             echo "Created application bundle:"
             echo "$app_path"
         fi
+    elif [ "$local_install" = true ]; then
+        echo "Local install - skipping DMG creation"
     else
         dmg_target_directory="target/${target_triple}/${target_dir}"
         dmg_source_directory="${dmg_target_directory}/dmg"
