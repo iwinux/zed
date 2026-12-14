@@ -116,7 +116,6 @@ members = [
     "crates/node_runtime",
     "crates/notifications",
     "crates/ollama",
-    "crates/onboarding",
     "crates/open_ai",
     "crates/open_path_prompt",
     "crates/outline",
@@ -342,7 +341,6 @@ net = { path = "crates/net" }
 node_runtime = { path = "crates/node_runtime" }
 notifications = { path = "crates/notifications" }
 ollama = { path = "crates/ollama" }
-onboarding = { path = "crates/onboarding" }
 open_ai = { path = "crates/open_ai" }
 open_path_prompt = { path = "crates/open_path_prompt" }
 outline = { path = "crates/outline" }

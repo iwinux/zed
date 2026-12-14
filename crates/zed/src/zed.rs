@@ -50,7 +50,6 @@ use language_tools::lsp_log_view::LspLogToolbarItemView;
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use migrate::{MigrationBanner, MigrationEvent, MigrationNotification, MigrationType};
 use migrator::migrate_keymap;
-use onboarding::multibuffer_hint::MultibufferHint;
 pub use open_listener::*;
 use outline_panel::OutlinePanel;
 use paths::{
@@ -316,7 +315,42 @@ pub fn init(cx: &mut App) {
     })
     .on_action(|_: &About, cx| {
         open_about_window(cx);
+    })
+    // Upstream registers the welcome page from its onboarding crate, which the fork doesn't have.
+    .on_action(|_: &workspace::welcome::ShowWelcome, cx| {
+        with_active_or_new_workspace(cx, |workspace, window, cx| {
+            workspace
+                .with_local_workspace(window, cx, |workspace, window, cx| {
+                    let existing = workspace
+                        .active_pane()
+                        .read(cx)
+                        .items()
+                        .find_map(|item| item.downcast::<workspace::welcome::WelcomePage>());
+
+                    if let Some(existing) = existing {
+                        workspace.activate_item(&existing, true, true, window, cx);
+                    } else {
+                        let welcome_page = cx.new(|cx| {
+                            workspace::welcome::WelcomePage::new(
+                                workspace.weak_handle(),
+                                false,
+                                window,
+                                cx,
+                            )
+                        });
+                        workspace.add_item_to_active_pane(
+                            Box::new(welcome_page),
+                            None,
+                            true,
+                            window,
+                            cx,
+                        )
+                    }
+                })
+                .detach();
+        });
     });
+    workspace::register_serializable_item::<workspace::welcome::WelcomePage>(cx);
 }
 
 fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
@@ -1307,8 +1341,6 @@ fn initialize_pane(
     let workspace_handle = cx.weak_entity();
     pane.update(cx, |pane, cx| {
         pane.toolbar().update(cx, |toolbar, cx| {
-            let multibuffer_hint = cx.new(|_| MultibufferHint::new());
-            toolbar.add_item(multibuffer_hint, window, cx);
             let solo_diff_style_toolbar = cx.new(SoloDiffStyleToolbar::new);
             toolbar.add_item(solo_diff_style_toolbar, window, cx);
             let file_diff_style_toolbar = cx.new(FileDiffStyleToolbar::new);
@@ -5669,7 +5701,6 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             client::init(&app_state.client, cx);
             workspace::init(app_state.clone(), cx);
-            onboarding::init(cx);
             app_state
         })
     }
@@ -6148,7 +6179,6 @@ mod tests {
                 "multi_workspace",
                 "new_process_modal",
                 "notebook",
-                "onboarding",
                 "outline",
                 "outline_panel",
                 "pane",
@@ -8379,12 +8409,7 @@ mod tests {
     }
 
     async fn init_startup_test(cx: &mut TestAppContext) -> Arc<AppState> {
-        let app_state = init_test(cx);
-        cx.update(|cx| db::kvp::KeyValueStore::global(cx))
-            .write_kvp(onboarding::FIRST_OPEN.to_owned(), "false".to_owned())
-            .await
-            .unwrap();
-        app_state
+        init_test(cx)
     }
 
     async fn restart_startup_test_session(app_state: &Arc<AppState>, cx: &mut TestAppContext) {

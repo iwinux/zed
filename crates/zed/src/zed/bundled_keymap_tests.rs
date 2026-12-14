@@ -15,7 +15,6 @@ fn test_all_bundled_keymaps_load(cx: &mut TestAppContext) {
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         client::init(&app_state.client, cx);
         workspace::init(app_state, cx);
-        onboarding::init(cx);
     });
 
     let keymaps_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps");
