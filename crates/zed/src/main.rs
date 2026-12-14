@@ -737,7 +737,6 @@ fn main() {
         language_tools::init(cx);
         title_bar::init(cx);
         git_ui::init(cx);
-        feedback::init(cx);
         markdown_preview::init(cx);
         tabular_data_preview::init(cx);
         svg_preview::init(cx);
