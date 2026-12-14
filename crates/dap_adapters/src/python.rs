@@ -228,6 +228,12 @@ impl PythonDebugAdapter {
         toolchain: Option<Toolchain>,
         delegate: &Arc<dyn DapDelegate>,
     ) -> Result<()> {
+        if !dap::adapters::adapter_installs_allowed() {
+            bail!(
+                "debugpy is not installed, and Zed Slim doesn't install it. Set \
+                `dap.Debugpy.binary` in settings to the path of debugpy's `adapter` directory."
+            );
+        }
         let latest_release = delegate
             .http_client()
             .get(

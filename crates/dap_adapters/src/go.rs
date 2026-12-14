@@ -455,6 +455,12 @@ impl DebugAdapter for GoDebugAdapter {
         } else {
             // Refresh managed Delve for each debug session so Go upgrades aren't blocked by a stale binary.
             let install_result = async {
+                if !dap::adapters::adapter_installs_allowed() {
+                    bail!(
+                        "dlv was not found on PATH, and Zed Slim doesn't install Delve. \
+                        Install it, or set `dap.Delve.binary` in settings to its path."
+                    );
+                }
                 let go = delegate
                     .which(OsStr::new("go"))
                     .await

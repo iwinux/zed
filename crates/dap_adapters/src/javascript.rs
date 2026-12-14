@@ -70,6 +70,9 @@ impl JsDebugAdapter {
         if installed_version.as_deref() == Some(Self::DWARF_DEBUGGING_PACKAGE_VERSION) {
             return Ok(());
         }
+        if !dap::adapters::adapter_installs_allowed() {
+            anyhow::bail!("Zed Slim doesn't install it");
+        }
 
         delegate.output_to_console(format!(
             "Installing {} for WebAssembly debugging...",
@@ -542,7 +545,7 @@ impl DebugAdapter for JsDebugAdapter {
         user_env: Option<HashMap<String, String>>,
         cx: &mut AsyncApp,
     ) -> Result<DebugAdapterBinary> {
-        if self.checked.set(()).is_ok() {
+        if user_installed_path.is_none() && self.checked.set(()).is_ok() {
             delegate.output_to_console(format!("Checking latest version of {}...", self.name()));
             if let Some(version) = self.fetch_latest_adapter_version(delegate).await.log_err() {
                 adapters::download_adapter_from_github(

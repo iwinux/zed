@@ -269,6 +269,13 @@ pub enum DownloadedFileType {
     Zip,
 }
 
+/// Fork: debug adapters and the tools they need are never downloaded or installed. A copy left
+/// by an older build is still used. A function rather than a constant, so the code behind the
+/// checks stays reachable and merges with upstream stay small.
+pub fn adapter_installs_allowed() -> bool {
+    false
+}
+
 pub async fn download_adapter_from_github(
     adapter_name: DebugAdapterName,
     github_version: AdapterVersion,
@@ -281,6 +288,12 @@ pub async fn download_adapter_from_github(
 
     if version_path.exists() {
         return Ok(version_path);
+    }
+    if !adapter_installs_allowed() {
+        anyhow::bail!(
+            "{adapter_name} is not installed, and Zed Slim doesn't download debug adapters. \
+            Set its path as `binary` under `dap` in settings."
+        );
     }
 
     if !adapter_path.exists() {
