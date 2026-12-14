@@ -519,28 +519,11 @@ pub struct ExtensionsSettingsContent {
 pub enum BaseKeymapContent {
     #[default]
     Zed,
-    VSCode,
-    JetBrains,
-    SublimeText,
-    Atom,
-    TextMate,
-    Emacs,
-    Cursor,
     None,
 }
 
 impl strum::VariantNames for BaseKeymapContent {
-    const VARIANTS: &'static [&'static str] = &[
-        "Zed",
-        "VSCode",
-        "JetBrains",
-        "Sublime Text",
-        "Atom",
-        "TextMate",
-        "Emacs",
-        "Cursor",
-        "None",
-    ];
+    const VARIANTS: &'static [&'static str] = &["Zed", "None"];
 }
 
 /// Control what info is collected by Zed.
