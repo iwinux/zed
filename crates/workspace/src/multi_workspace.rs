@@ -7,9 +7,8 @@ use gpui::{
     Window, WindowId, actions, deferred, px,
 };
 pub use project::ProjectGroupKey;
-use project::{DisableAiSettings, Project, WorktreePaths};
+use project::{Project, WorktreePaths};
 use remote::RemoteConnectionOptions;
-use settings::Settings;
 pub use settings::SidebarSide;
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -389,9 +388,8 @@ impl MultiWorkspace {
             }
         });
         let settings_subscription = cx.observe_global_in::<settings::SettingsStore>(window, {
-            let mut previous_multi_workspace_enabled = !DisableAiSettings::get_global(cx)
-                .disable_ai
-                && agent_setting(cx, |agent| agent.enabled).unwrap_or(false);
+            let mut previous_multi_workspace_enabled =
+                agent_setting(cx, |agent| agent.enabled).unwrap_or(false);
             move |this, window, cx| {
                 let multi_workspace_enabled = this.multi_workspace_enabled(cx);
                 if previous_multi_workspace_enabled && !multi_workspace_enabled {
@@ -482,8 +480,7 @@ impl MultiWorkspace {
     }
 
     pub fn multi_workspace_enabled(&self, cx: &App) -> bool {
-        !DisableAiSettings::get_global(cx).disable_ai
-            && agent_setting(cx, |agent| agent.enabled).unwrap_or(false)
+        agent_setting(cx, |agent| agent.enabled).unwrap_or(false)
     }
 
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {

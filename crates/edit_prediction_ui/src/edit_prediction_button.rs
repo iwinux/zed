@@ -20,7 +20,7 @@ use language::{
         AllLanguageSettings, EditPredictionProvider, LanguageSettings, all_language_settings,
     },
 };
-use project::{DisableAiSettings, Project};
+use project::Project;
 use settings::{
     Settings, SettingsContent, SettingsStore, SplicingVec, find_value_range_in_json_text,
     update_settings_file,
@@ -65,11 +65,6 @@ pub struct EditPredictionButton {
 
 impl Render for EditPredictionButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Return empty div if AI is disabled
-        if DisableAiSettings::get_global(cx).disable_ai {
-            return div().hidden();
-        }
-
         let language_settings = all_language_settings(None, cx);
 
         if !language_settings.edit_predictions.button {
@@ -1306,11 +1301,7 @@ mod tests {
 
         cx.update(|cx| {
             cx.set_global(ZedCredentialsProvider(credentials.clone()));
-            language_model::set_credentials_read_gate::<SettingsStore>(
-                |cx| DisableAiSettings::get_global(cx).disable_ai,
-                cx,
-            );
-            let settings = r#"{"disable_ai":true,"edit_predictions":{
+            let settings = r#"{"edit_predictions":{
                 "open_ai_compatible_api":{"api_url":"https://edit.example","model":"test"}
             }}"#;
             cx.update_global::<SettingsStore, _>(|store, cx| {
@@ -1341,17 +1332,6 @@ mod tests {
             })
         };
         let button = new_button(cx);
-        cx.run_until_parked();
-        assert_eq!(credentials.take_reads(), Vec::<String>::new());
-        drop(button);
-        let button = new_button(cx);
-        cx.run_until_parked();
-        assert_eq!(credentials.take_reads(), Vec::<String>::new());
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.project.disable_ai = Some(false.into());
-            });
-        });
         cx.run_until_parked();
         assert_eq!(credentials.take_reads(), ["https://edit.example"]);
         drop(button);

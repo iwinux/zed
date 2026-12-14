@@ -45,13 +45,12 @@ use language::{
     EditPredictionsMode, EditPreview, File, OffsetRangeExt, Point, TextBufferSnapshot, ToOffset,
     ToPoint, language_settings::all_language_settings,
 };
-use project::{DisableAiSettings, Project, ProjectPath, WorktreeId};
+use project::{Project, ProjectPath, WorktreeId};
 use release_channel::AppVersion;
 use semver::Version;
 use serde::de::DeserializeOwned;
 use settings::{
-    EditPredictionDataCollectionChoice, EditPredictionProvider, Settings as _, SettingsStore,
-    update_settings_file,
+    EditPredictionDataCollectionChoice, EditPredictionProvider, SettingsStore, update_settings_file,
 };
 use std::collections::{VecDeque, hash_map};
 use std::env;
@@ -3455,8 +3454,7 @@ fn show_free_plan_edit_predictions_ended_notice_once(user_store: &Entity<UserSto
         .edit_prediction_usage()
         .is_some_and(|usage| usage.amount > 0);
 
-    if DisableAiSettings::get_global(cx).disable_ai
-        || !has_accepted_predictions
+    if !has_accepted_predictions
         || !zed_edit_predictions_excluded_from_plan(user_store.read(cx), cx)
         || FreePlanEditPredictionsEndedNotice::dismissed(cx)
     {
