@@ -666,7 +666,6 @@ fn main() {
             app_state.user_store.clone(),
             cx,
         );
-        zed::telemetry_log::init(cx);
         zed::remote_debug::init(cx);
         edit_prediction_ui::init(cx);
         snippet_provider::init(cx);
