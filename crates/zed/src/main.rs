@@ -606,7 +606,7 @@ fn main() {
         zed::remote_debug::init(cx);
         edit_prediction_ui::init(cx);
         snippet_provider::init(cx);
-        edit_prediction_registry::init(app_state.client.clone(), app_state.user_store.clone(), cx);
+        edit_prediction_registry::init(cx);
 
         repl::init(app_state.fs.clone(), cx);
         recent_projects::init(cx);

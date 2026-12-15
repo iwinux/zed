@@ -48,6 +48,8 @@ REMOVED = {
     "crashes", "hang_telemetry",
     # Packages extensions for Zed's registry; authoring doesn't need it
     "extension_cli",
+    # Computes the kept rate Zed's hosted edit predictions reported
+    "edit_prediction_metrics",
 }
 
 # (kept crate, removed crate) -> dependency kinds. Empty since the removal finished;

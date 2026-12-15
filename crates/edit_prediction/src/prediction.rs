@@ -4,7 +4,7 @@ use cloud_llm_client::{EditPredictionRejectReason, PredictEditsRequestTrigger};
 use edit_prediction_types::{PredictedCursorPosition, interpolate_edits};
 use gpui::{AsyncApp, Entity, SharedString};
 use language::{Anchor, Buffer, BufferSnapshot, EditPreview, TextBufferSnapshot};
-use zeta_prompt::{Zeta2PromptInput, Zeta3PromptInput};
+use zeta_prompt::Zeta2PromptInput;
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Hash)]
 pub struct EditPredictionId(pub SharedString);
@@ -25,7 +25,6 @@ impl std::fmt::Display for EditPredictionId {
 #[serde(tag = "version", content = "input")]
 pub enum EditPredictionInputs {
     V2(Zeta2PromptInput),
-    V3(Zeta3PromptInput),
 }
 
 /// A prediction response that was returned from the provider, whether it was ultimately valid or not.

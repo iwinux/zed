@@ -1701,9 +1701,6 @@
       "max_output_tokens": 64,
       "prediction_debounce": 0,
     },
-    "zed": {
-      "prediction_debounce": 0,
-    },
   },
   // Status bar-related settings.
   "status_bar": {

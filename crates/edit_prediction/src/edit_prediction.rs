@@ -1,81 +1,39 @@
-use anyhow::{Context as _, Result, anyhow};
-use client::{Client, EditPredictionUsage, UserStore, global_llm_token, zed_urls};
-use cloud_api_client::LlmApiToken;
-use cloud_api_types::{
-    EditPredictionSettledKeptChars, MAX_EDIT_PREDICTION_SETTLED_PER_REQUEST, OrganizationId,
-    SettledEditPrediction, SubmitEditPredictionSettledBatchBody,
-    SubmitEditPredictionSettledResponse,
-};
-use cloud_llm_client::predict_edits_v3::{
-    PREDICT_EDITS_MODE_HEADER_NAME, PREDICT_EDITS_REQUEST_ID_HEADER_NAME,
-    PREDICT_EDITS_TRIGGER_HEADER_NAME, PredictEditsMode, PredictEditsV3Request,
-    PredictEditsV3Response, RawCompletionRequest, RawCompletionResponse,
-};
-use cloud_llm_client::predict_edits_v4::{PredictEditsV4Request, PredictEditsV4Response};
-use cloud_llm_client::{
-    EditPredictionRejectReason, EditPredictionRejection,
-    MAX_EDIT_PREDICTION_REJECTIONS_PER_REQUEST, MINIMUM_REQUIRED_VERSION_HEADER_NAME,
-    PREFERRED_EXPERIMENT_HEADER_NAME, PredictEditsRequestTrigger, RejectEditPredictionsBodyRef,
-    ZED_VERSION_HEADER_NAME,
-};
+use anyhow::{Context as _, Result};
+use cloud_llm_client::PredictEditsRequestTrigger;
 use collections::{HashMap, HashSet};
-use db::kvp::Dismissable;
 use edit_prediction_context::{RelatedExcerptStore, RelatedExcerptStoreEvent, RelatedFile};
 use edit_prediction_types::EditPredictionRequestTrigger;
-use feature_flags::{FeatureFlag, FeatureFlagAppExt as _, PresenceFlag, register_feature_flag};
-use futures::{
-    AsyncReadExt as _, FutureExt as _, StreamExt as _,
-    channel::mpsc::{self, UnboundedReceiver},
-    select_biased,
-};
+use futures::channel::mpsc;
 use git::repository::FileHistoryChangedFileSets;
-use gpui::BackgroundExecutor;
-use gpui::TaskExt;
-use gpui::http_client::Url;
 use gpui::{
     App, AsyncApp, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity, actions,
-    http_client::{self, AsyncBody, Method},
     prelude::*,
 };
 use heapless::Vec as ArrayVec;
 use language::{
-    Anchor, Buffer, BufferEditSource, BufferSnapshot, EditPredictionPromptFormat,
-    EditPredictionsMode, EditPreview, File, OffsetRangeExt, Point, TextBufferSnapshot, ToOffset,
-    ToPoint, language_settings::all_language_settings,
+    Anchor, Buffer, BufferEditSource, BufferSnapshot, EditPredictionPromptFormat, File,
+    OffsetRangeExt, Point, TextBufferSnapshot, ToOffset, ToPoint,
+    language_settings::all_language_settings,
 };
 use project::{Project, ProjectPath};
-use release_channel::AppVersion;
-use semver::Version;
-use serde::de::DeserializeOwned;
-use settings::{EditPredictionProvider, SettingsStore, update_settings_file};
+use settings::{EditPredictionProvider, update_settings_file};
 use std::collections::{VecDeque, hash_map};
-use std::env;
 use text::{AnchorRangeExt, Edit};
 use workspace::Workspace;
-use workspace::notifications::{
-    NotificationId, show_app_notification, simple_message_notification::MessageNotification,
-};
-use zeta_prompt::ContextSource;
-use zeta_prompt::{Zeta2PromptInput, Zeta3PromptInput, ZetaFormat};
 
 use std::mem;
 use std::ops::Range;
 use std::path::Path;
-use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use thiserror::Error;
 use util::{ResultExt as _, rel_path::RelPath};
 
 pub mod cursor_excerpt;
 pub mod example_spec;
 pub mod fim;
-pub mod metrics;
 mod prediction;
 pub mod sweep_prompt;
-
-pub mod udiff;
 
 pub mod open_ai_compatible;
 mod zed_edit_prediction_delegate;
@@ -86,7 +44,6 @@ mod edit_prediction_tests;
 
 use crate::cursor_excerpt::expand_context_syntactically_then_linewise;
 use crate::example_spec::RecentFile;
-pub use crate::metrics::{KeptRateResult, compute_kept_rate};
 use crate::prediction::EditPredictionResult;
 pub use crate::prediction::{EditPrediction, EditPredictionId, EditPredictionInputs};
 pub use language_model::ApiKeyState;
@@ -110,62 +67,15 @@ const EDIT_HISTORY_DIFF_SIZE_LIMIT: usize = 2048 * 3; // ~2048 tokens or ~50% of
 const COLLABORATOR_EDIT_LOCALITY_CONTEXT_TOKENS: usize = 512;
 const GIT_CHANGED_FILE_SETS_COMMIT_LIMIT: usize = 100;
 const LAST_CHANGE_GROUPING_TIME: Duration = Duration::from_secs(1);
-const REJECT_REQUEST_DEBOUNCE: Duration = Duration::from_secs(15);
-const REQUEST_TIMEOUT_BACKOFF: Duration = Duration::from_secs(10);
-
-const EDIT_PREDICTION_SETTLED_TTL: Duration = Duration::from_secs(60 * 5);
-const EDIT_PREDICTION_SETTLED_QUIESCENCE: Duration = Duration::from_secs(10);
-const EDIT_PREDICTION_SETTLED_MAX_EDITABLE_REGION_BYTES: usize = 4 * 1024;
-
-pub struct EditPredictionJumpsFeatureFlag;
-
-impl FeatureFlag for EditPredictionJumpsFeatureFlag {
-    const NAME: &'static str = "edit_prediction_jumps";
-    type Value = PresenceFlag;
-
-    fn enabled_for_staff() -> bool {
-        false
-    }
-}
-register_feature_flag!(EditPredictionJumpsFeatureFlag);
 
 #[derive(Clone)]
 struct EditPredictionStoreGlobal(Entity<EditPredictionStore>);
 
 impl Global for EditPredictionStoreGlobal {}
 
-/// Configuration for using the raw Zeta2 endpoint.
-/// When set, the client uses the raw endpoint and constructs the prompt itself.
-/// The version is also used as the Baseten environment name (lowercased).
-#[derive(Clone)]
-pub struct Zeta2RawConfig {
-    pub model_id: Option<String>,
-    pub environment: Option<String>,
-    pub format: ZetaFormat,
-}
-
 pub struct EditPredictionStore {
-    client: Arc<Client>,
-    user_store: Entity<UserStore>,
-    llm_token: LlmApiToken,
-    _fetch_experiments_task: Task<()>,
-    _user_store_subscription: gpui::Subscription,
     projects: HashMap<EntityId, ProjectState>,
-    update_required: bool,
     edit_prediction_model: EditPredictionModel,
-    zeta2_raw_config: Option<Zeta2RawConfig>,
-    request_backoff_until: Option<Instant>,
-    preferred_experiment: Option<String>,
-    available_experiments: Vec<String>,
-    reject_predictions_tx: mpsc::UnboundedSender<EditPredictionRejectionPayload>,
-    settled_predictions_tx: mpsc::UnboundedSender<Instant>,
-    #[cfg(test)]
-    settled_event_callback: Option<Box<dyn Fn(EditPredictionId, String)>>,
-}
-
-pub(crate) struct EditPredictionRejectionPayload {
-    rejection: EditPredictionRejection,
-    organization_id: Option<OrganizationId>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -176,19 +86,15 @@ pub enum EditPredictionModel {
 }
 
 pub struct EditPredictionModelInput {
-    project: Entity<Project>,
     buffer: Entity<Buffer>,
     snapshot: BufferSnapshot,
     position: Anchor,
     events: Vec<Arc<zeta_prompt::Event>>,
     stored_events: Vec<StoredEvent>,
     related_files: Vec<RelatedFile>,
-    editable_context: Option<Task<anyhow::Result<Vec<RelatedFile>>>>,
-    mode: PredictEditsMode,
     trigger: PredictEditsRequestTrigger,
     diagnostic_search_range: Range<Point>,
     debug_tx: Option<mpsc::UnboundedSender<DebugEvent>>,
-    allow_jump: bool,
 }
 
 #[derive(Debug)]
@@ -339,7 +245,6 @@ struct ProjectState {
     last_edit_source: Option<BufferEditSource>,
     next_pending_prediction_id: usize,
     pending_predictions: ArrayVec<PendingPrediction, 2, u8>,
-    pending_prediction_captures: Vec<PendingPredictionCapture>,
     debug_tx: Option<mpsc::UnboundedSender<DebugEvent>>,
     last_edit_prediction_refresh: Option<(EntityId, Instant)>,
     cancelled_predictions: HashSet<usize>,
@@ -361,35 +266,9 @@ impl ProjectState {
             .collect()
     }
 
-    fn cancel_pending_prediction(
-        &mut self,
-        pending_prediction: PendingPrediction,
-        cx: &mut Context<EditPredictionStore>,
-    ) {
+    fn cancel_pending_prediction(&mut self, pending_prediction: PendingPrediction) {
         self.cancelled_predictions.insert(pending_prediction.id);
-
-        if pending_prediction.drop_on_cancel {
-            drop(pending_prediction.task);
-        } else {
-            cx.spawn(async move |this, cx| {
-                let Some((prediction_id, model_version)) = pending_prediction.task.await else {
-                    return;
-                };
-
-                this.update(cx, |this, cx| {
-                    this.reject_prediction(
-                        prediction_id,
-                        EditPredictionRejectReason::Canceled,
-                        false,
-                        model_version,
-                        None,
-                        cx,
-                    );
-                })
-                .ok();
-            })
-            .detach()
-        }
+        drop(pending_prediction.task);
     }
 
     fn active_buffer(
@@ -461,9 +340,6 @@ impl ProjectState {
 struct CurrentEditPrediction {
     pub requested_by: EntityId,
     pub prediction: EditPrediction,
-    pub was_shown: bool,
-    pub shown_with: Option<edit_prediction_types::SuggestionDisplayType>,
-    pub e2e_latency: std::time::Duration,
 }
 
 impl CurrentEditPrediction {
@@ -508,10 +384,7 @@ const DIAGNOSTIC_LINES_RANGE: u32 = 20;
 #[derive(Debug)]
 struct PendingPrediction {
     id: usize,
-    task: Task<Option<(EditPredictionId, Option<String>)>>,
-    /// If true, the task is dropped immediately on cancel (cancelling the HTTP request).
-    /// If false, the task is awaited to completion so rejection can be reported.
-    drop_on_cancel: bool,
+    task: Task<()>,
 }
 
 /// A prediction from the perspective of a buffer.
@@ -531,21 +404,6 @@ impl std::ops::Deref for BufferEditPrediction<'_> {
             BufferEditPrediction::Jump { prediction } => prediction,
         }
     }
-}
-
-struct PendingPredictionCapture {
-    request_id: EditPredictionId,
-    edited_buffer_id: EntityId,
-    editable_anchor_range: Range<Anchor>,
-    editable_region_before_prediction: String,
-    predicted_editable_region: String,
-    ts_error_count_before_prediction: usize,
-    ts_error_count_after_prediction: usize,
-    organization_id: Option<OrganizationId>,
-    model_version: Option<String>,
-    enqueued_at: Instant,
-    last_edit_at: Instant,
-    e2e_latency: std::time::Duration,
 }
 
 struct RegisteredBuffer {
@@ -816,218 +674,25 @@ impl EditPredictionStore {
             .map(|global| global.0.clone())
     }
 
-    pub fn global(
-        client: &Arc<Client>,
-        user_store: &Entity<UserStore>,
-        cx: &mut App,
-    ) -> Entity<Self> {
+    pub fn global(cx: &mut App) -> Entity<Self> {
         cx.try_global::<EditPredictionStoreGlobal>()
             .map(|global| global.0.clone())
             .unwrap_or_else(|| {
-                let ep_store = cx.new(|cx| Self::new(client.clone(), user_store.clone(), cx));
+                let ep_store = cx.new(|_| Self::new());
                 cx.set_global(EditPredictionStoreGlobal(ep_store.clone()));
                 ep_store
             })
     }
 
-    pub fn new(client: Arc<Client>, user_store: Entity<UserStore>, cx: &mut Context<Self>) -> Self {
-        let llm_token = global_llm_token(cx);
-
-        let (reject_tx, reject_rx) = mpsc::unbounded();
-        cx.background_spawn({
-            let client = client.clone();
-            let llm_token = llm_token.clone();
-            let app_version = AppVersion::global(cx);
-            let background_executor = cx.background_executor().clone();
-            async move {
-                Self::handle_rejected_predictions(
-                    reject_rx,
-                    client,
-                    llm_token,
-                    app_version,
-                    background_executor,
-                )
-                .await
-            }
-        })
-        .detach();
-
-        let (settled_predictions_tx, settled_predictions_rx) = mpsc::unbounded();
-        cx.spawn({
-            let client = client.clone();
-            let llm_token = llm_token.clone();
-            let app_version = AppVersion::global(cx);
-            async move |this, cx| {
-                Self::run_settled_predictions_worker(
-                    this,
-                    settled_predictions_rx,
-                    client,
-                    llm_token,
-                    app_version,
-                    cx,
-                )
-                .await;
-            }
-        })
-        .detach();
-
-        let mut current_user = user_store.read(cx).watch_current_user();
-        let fetch_experiments_task = cx.spawn(async move |this, cx| {
-            while current_user.borrow().is_none() {
-                current_user.next().await;
-            }
-
-            this.update(cx, |this, cx| {
-                if cx.is_staff() {
-                    this.refresh_available_experiments(cx);
-                }
-            })
-            .log_err();
-        });
-
-        let user_store_subscription = cx.subscribe(&user_store, |_, user_store, event, cx| {
-            if let client::user::Event::PrivateUserInfoUpdated = event {
-                show_free_plan_edit_predictions_ended_notice_once(&user_store, cx);
-            }
-        });
-
-        let this = Self {
+    pub fn new() -> Self {
+        Self {
             projects: HashMap::default(),
-            client,
-            user_store,
-            llm_token,
-            _fetch_experiments_task: fetch_experiments_task,
-            _user_store_subscription: user_store_subscription,
-            update_required: false,
             edit_prediction_model: EditPredictionModel::Zeta,
-            zeta2_raw_config: Self::zeta2_raw_config_from_env(),
-            request_backoff_until: None,
-            preferred_experiment: None,
-            available_experiments: Vec::new(),
-
-            reject_predictions_tx: reject_tx,
-            settled_predictions_tx,
-            #[cfg(test)]
-            settled_event_callback: None,
-        };
-
-        this
-    }
-
-    fn zeta2_raw_config_from_env() -> Option<Zeta2RawConfig> {
-        let version_str = env::var("ZED_ZETA_FORMAT").ok()?;
-        let format = ZetaFormat::parse(&version_str).ok()?;
-        let model_id = env::var("ZED_ZETA_MODEL").ok();
-        let environment = env::var("ZED_ZETA_ENVIRONMENT").ok();
-        Some(Zeta2RawConfig {
-            model_id,
-            environment,
-            format,
-        })
+        }
     }
 
     pub fn set_edit_prediction_model(&mut self, model: EditPredictionModel) {
         self.edit_prediction_model = model;
-    }
-
-    pub fn set_zeta2_raw_config(&mut self, config: Zeta2RawConfig) {
-        self.zeta2_raw_config = Some(config);
-    }
-
-    pub fn zeta2_raw_config(&self) -> Option<&Zeta2RawConfig> {
-        self.zeta2_raw_config.as_ref()
-    }
-
-    pub(crate) fn back_off_requests_after_timeout(&mut self, cx: &mut Context<Self>) {
-        self.request_backoff_until = Some(cx.background_executor().now() + REQUEST_TIMEOUT_BACKOFF);
-        log::info!(
-            "Backing off edit prediction requests for {:?} after Cloud timeout",
-            REQUEST_TIMEOUT_BACKOFF
-        );
-    }
-
-    fn request_backoff_active(&mut self, cx: &App) -> bool {
-        let Some(backoff_until) = self.request_backoff_until else {
-            return false;
-        };
-
-        if cx.background_executor().now() < backoff_until {
-            true
-        } else {
-            self.request_backoff_until = None;
-            false
-        }
-    }
-
-    pub fn preferred_experiment(&self) -> Option<&str> {
-        self.preferred_experiment.as_deref()
-    }
-
-    pub fn set_preferred_experiment(&mut self, experiment: Option<String>) {
-        self.preferred_experiment = experiment;
-    }
-
-    pub fn available_experiments(&self) -> &[String] {
-        &self.available_experiments
-    }
-
-    pub fn active_experiment(&self) -> Option<&str> {
-        self.preferred_experiment.as_deref()
-    }
-
-    pub fn refresh_available_experiments(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let llm_token = self.llm_token.clone();
-        let app_version = AppVersion::global(cx);
-        let is_jumps_api = cx.has_flag::<EditPredictionJumpsFeatureFlag>();
-        let organization_id = self
-            .user_store
-            .read(cx)
-            .current_organization()
-            .map(|organization| organization.id.clone());
-
-        cx.spawn(async move |this, cx| {
-            let experiments = cx
-                .background_spawn(async move {
-                    let organization_id =
-                        organization_id.ok_or_else(|| anyhow!("No organization selected."))?;
-                    let url = client.http_client().build_zed_llm_url(
-                        "/edit_prediction_experiments",
-                        &[("is_jumps_api", if is_jumps_api { "true" } else { "false" })],
-                    )?;
-                    let mut response = client
-                        .authenticated_llm_request(&llm_token, organization_id, |token| {
-                            Ok(http_client::Request::builder()
-                                .method(Method::GET)
-                                .uri(url.as_ref())
-                                .header("Authorization", format!("Bearer {token}"))
-                                .header(ZED_VERSION_HEADER_NAME, app_version.to_string())
-                                .body(Default::default())?)
-                        })
-                        .await?;
-                    if response.status().is_success() {
-                        let mut body = Vec::new();
-                        response.body_mut().read_to_end(&mut body).await?;
-                        let experiments: Vec<String> = serde_json::from_slice(&body)?;
-                        Ok(experiments)
-                    } else {
-                        let mut body = String::new();
-                        response.body_mut().read_to_string(&mut body).await?;
-                        anyhow::bail!(
-                            "Failed to fetch experiments: {:?}\nBody: {}",
-                            response.status(),
-                            body
-                        );
-                    }
-                })
-                .await?;
-            this.update(cx, |this, cx| {
-                this.available_experiments = experiments;
-                cx.notify();
-            })?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
     }
 
     pub fn icons(&self, _cx: &App) -> edit_prediction_types::EditPredictionIconSet {
@@ -1094,14 +759,6 @@ impl EditPredictionStore {
                 })
             })
             .unwrap_or_default()
-    }
-
-    pub fn usage(&self, cx: &App) -> Option<EditPredictionUsage> {
-        if matches!(self.edit_prediction_model, EditPredictionModel::Zeta) {
-            self.user_store.read(cx).edit_prediction_usage()
-        } else {
-            None
-        }
     }
 
     pub fn register_project(&mut self, project: &Entity<Project>, cx: &mut Context<Self>) {
@@ -1214,7 +871,6 @@ impl EditPredictionStore {
                 last_edit_source: None,
                 cancelled_predictions: HashSet::default(),
                 pending_predictions: ArrayVec::new(),
-                pending_prediction_captures: Vec::new(),
                 next_pending_prediction_id: 0,
                 last_edit_prediction_refresh: None,
                 _subscriptions: [
@@ -1436,14 +1092,6 @@ impl EditPredictionStore {
             return;
         };
 
-        for pending_capture in &mut project_state.pending_prediction_captures {
-            if pending_capture.edited_buffer_id == buffer.entity_id()
-                && edit_range.overlaps(&pending_capture.editable_anchor_range, &new_snapshot)
-            {
-                pending_capture.last_edit_at = now;
-            }
-        }
-
         let include_in_history = is_local
             || collaborator_edit_overlaps_locality_region(
                 project_state,
@@ -1593,366 +1241,15 @@ impl EditPredictionStore {
         };
 
         for pending_prediction in mem::take(&mut project_state.pending_predictions) {
-            project_state.cancel_pending_prediction(pending_prediction, cx);
-        }
-
-        match self.edit_prediction_model {
-            EditPredictionModel::Zeta => {
-                let is_cloud = !matches!(
-                    all_language_settings(None, cx).edit_predictions.provider,
-                    EditPredictionProvider::OpenAiCompatibleApi
-                );
-                if is_cloud {
-                    zeta::edit_prediction_accepted(self, current_prediction, cx)
-                }
-            }
-            EditPredictionModel::Fim { .. } | EditPredictionModel::SweepPrompt => {}
+            project_state.cancel_pending_prediction(pending_prediction);
         }
     }
 
-    async fn handle_rejected_predictions(
-        rx: UnboundedReceiver<EditPredictionRejectionPayload>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        app_version: Version,
-        background_executor: BackgroundExecutor,
-    ) {
-        let mut rx = std::pin::pin!(rx.peekable());
-        let mut batched = Vec::new();
-
-        while let Some(EditPredictionRejectionPayload {
-            rejection,
-            organization_id,
-        }) = rx.next().await
-        {
-            batched.push(rejection);
-
-            if batched.len() < MAX_EDIT_PREDICTION_REJECTIONS_PER_REQUEST / 2 {
-                select_biased! {
-                    next = rx.as_mut().peek().fuse() => {
-                        if next.is_some() {
-                            continue;
-                        }
-                    }
-                    () = background_executor.timer(REJECT_REQUEST_DEBOUNCE).fuse() => {},
-                }
-            }
-
-            let url = client
-                .http_client()
-                .build_zed_llm_url("/predict_edits/reject", &[])
-                .unwrap();
-
-            let flush_count = batched
-                .len()
-                // in case items have accumulated after failure
-                .min(MAX_EDIT_PREDICTION_REJECTIONS_PER_REQUEST);
-            let start = batched.len() - flush_count;
-
-            let body = RejectEditPredictionsBodyRef {
-                rejections: &batched[start..],
-            };
-
-            let result = Self::send_api_request::<()>(
-                |builder| {
-                    let req = builder
-                        .uri(url.as_ref())
-                        .body(serde_json::to_string(&body)?.into());
-                    anyhow::Ok(req?)
-                },
-                client.clone(),
-                llm_token.clone(),
-                organization_id,
-                app_version.clone(),
-            )
-            .await;
-
-            if result.log_err().is_some() {
-                batched.drain(start..);
-            }
-        }
-    }
-
-    async fn run_settled_predictions_worker(
-        this: WeakEntity<Self>,
-        mut rx: UnboundedReceiver<Instant>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        app_version: Version,
-        cx: &mut AsyncApp,
-    ) {
-        let mut next_wake_time: Option<Instant> = None;
-        loop {
-            let now = cx.background_executor().now();
-            if let Some(wake_time) = next_wake_time.take() {
-                cx.background_executor()
-                    .timer(wake_time.duration_since(now))
-                    .await;
-            } else {
-                let Some(new_enqueue_time) = rx.next().await else {
-                    break;
-                };
-                next_wake_time = Some(new_enqueue_time + EDIT_PREDICTION_SETTLED_QUIESCENCE);
-                while rx.next().now_or_never().flatten().is_some() {}
-                continue;
-            }
-
-            let Some(this) = this.upgrade() else {
-                break;
-            };
-
-            let now = cx.background_executor().now();
-            let mut oldest_edited_at = None;
-            let mut ready_predictions = Vec::new();
-
-            this.update(cx, |this, _cx| {
-                for project_state in this.projects.values_mut() {
-                    let ProjectState {
-                        registered_buffers,
-                        pending_prediction_captures,
-                        ..
-                    } = project_state;
-                    let mut pending_index = 0;
-                    while pending_index < pending_prediction_captures.len() {
-                        let pending_capture = &pending_prediction_captures[pending_index];
-                        let age = now.saturating_duration_since(pending_capture.enqueued_at);
-                        if age >= EDIT_PREDICTION_SETTLED_TTL {
-                            pending_prediction_captures.remove(pending_index);
-                            continue;
-                        }
-
-                        let quiet_for = now.saturating_duration_since(pending_capture.last_edit_at);
-                        if quiet_for >= EDIT_PREDICTION_SETTLED_QUIESCENCE {
-                            let Some(registered_buffer) =
-                                registered_buffers.get(&pending_capture.edited_buffer_id)
-                            else {
-                                pending_prediction_captures.remove(pending_index);
-                                continue;
-                            };
-                            let editable_offset_range = pending_capture
-                                .editable_anchor_range
-                                .to_offset(&registered_buffer.snapshot);
-                            if editable_offset_range.len()
-                                > EDIT_PREDICTION_SETTLED_MAX_EDITABLE_REGION_BYTES
-                            {
-                                // The prediction was obliterated by a huge edit;
-                                // kept-rate against it would be meaningless and the
-                                // region would blow the body size cap.
-                                pending_prediction_captures.remove(pending_index);
-                                continue;
-                            }
-                            let settled_editable_region = registered_buffer
-                                .snapshot
-                                .text_for_range(editable_offset_range)
-                                .collect::<String>();
-                            let pending_capture = pending_prediction_captures.remove(pending_index);
-                            ready_predictions.push((pending_capture, settled_editable_region));
-                            continue;
-                        }
-
-                        if oldest_edited_at.is_none_or(|time| pending_capture.last_edit_at < time) {
-                            oldest_edited_at = Some(pending_capture.last_edit_at);
-                        }
-                        pending_index += 1;
-                    }
-                }
-            });
-
-            let mut ready_predictions_by_organization_id: HashMap<_, Vec<_>> = HashMap::default();
-            for (pending_capture, settled_editable_region) in ready_predictions {
-                #[cfg(test)]
-                {
-                    let request_id = pending_capture.request_id.clone();
-                    let settled_editable_region = settled_editable_region.clone();
-                    this.update(cx, |this, _| {
-                        if let Some(callback) = &this.settled_event_callback {
-                            callback(request_id, settled_editable_region);
-                        }
-                    });
-                }
-                ready_predictions_by_organization_id
-                    .entry(pending_capture.organization_id.clone())
-                    .or_default()
-                    .push((pending_capture, settled_editable_region));
-            }
-
-            cx.background_spawn({
-                let client = client.clone();
-                let llm_token = llm_token.clone();
-                let app_version = app_version.clone();
-                async move {
-                    send_settled_batches(
-                        client,
-                        llm_token,
-                        app_version,
-                        ready_predictions_by_organization_id,
-                    )
-                    .await;
-                }
-            })
-            .detach();
-
-            next_wake_time = oldest_edited_at.map(|time| time + EDIT_PREDICTION_SETTLED_QUIESCENCE);
-        }
-    }
-
-    pub(crate) fn enqueue_settled_prediction(
-        &mut self,
-        request_id: EditPredictionId,
-        project: &Entity<Project>,
-        edited_buffer: &Entity<Buffer>,
-        edited_buffer_snapshot: &BufferSnapshot,
-        editable_offset_range: Range<usize>,
-        edit_preview: &EditPreview,
-        model_version: Option<String>,
-        e2e_latency: std::time::Duration,
-        cx: &mut Context<Self>,
-    ) {
-        let this = &mut *self;
-        let organization_id = this
-            .user_store
-            .read(cx)
-            .current_organization()
-            .map(|organization| organization.id.clone());
-        let project_state = this.get_or_init_project(project, cx);
-        if !project_state
-            .registered_buffers
-            .contains_key(&edited_buffer.entity_id())
-        {
-            return;
-        }
-
-        let editable_region_before_prediction = edited_buffer_snapshot
-            .text_for_range(editable_offset_range.clone())
-            .collect::<String>();
-        let editable_anchor_range_for_result =
-            edited_buffer_snapshot.anchor_range_inside(editable_offset_range.clone());
-        let predicted_editable_region = edit_preview
-            .result_text_snapshot()
-            .text_for_range(editable_anchor_range_for_result.clone())
-            .collect();
-        let ts_error_count_before_prediction = crate::metrics::count_tree_sitter_errors(
-            edited_buffer_snapshot
-                .syntax_layers_for_range(editable_anchor_range_for_result.clone(), true),
-        );
-        let ts_error_count_after_prediction = crate::metrics::count_tree_sitter_errors(
-            edit_preview.result_syntax_snapshot().layers_for_range(
-                editable_anchor_range_for_result,
-                edit_preview.result_text_snapshot(),
-                true,
-            ),
-        );
-        let editable_anchor_range =
-            edited_buffer_snapshot.anchor_range_inside(editable_offset_range.clone());
-        let now = cx.background_executor().now();
-        project_state
-            .pending_prediction_captures
-            .push(PendingPredictionCapture {
-                request_id,
-                edited_buffer_id: edited_buffer.entity_id(),
-                editable_anchor_range,
-                editable_region_before_prediction,
-                predicted_editable_region,
-                ts_error_count_before_prediction,
-                ts_error_count_after_prediction,
-                organization_id,
-                model_version,
-                e2e_latency,
-                enqueued_at: now,
-                last_edit_at: now,
-            });
-        this.settled_predictions_tx.unbounded_send(now).ok();
-    }
-
-    fn reject_current_prediction(
-        &mut self,
-        reason: EditPredictionRejectReason,
-        project: &Entity<Project>,
-        cx: &App,
-    ) {
+    fn reject_current_prediction(&mut self, project: &Entity<Project>) {
         if let Some(project_state) = self.projects.get_mut(&project.entity_id()) {
             project_state.pending_predictions.clear();
-            if let Some(prediction) = project_state.current_prediction.take() {
-                let model_version = prediction.prediction.model_version.clone();
-                self.reject_prediction(
-                    prediction.prediction.id,
-                    reason,
-                    prediction.was_shown,
-                    model_version,
-                    Some(prediction.e2e_latency),
-                    cx,
-                );
-            }
+            project_state.current_prediction.take();
         };
-    }
-
-    fn did_show_current_prediction(
-        &mut self,
-        project: &Entity<Project>,
-        display_type: edit_prediction_types::SuggestionDisplayType,
-        _cx: &mut Context<Self>,
-    ) {
-        let Some(project_state) = self.projects.get_mut(&project.entity_id()) else {
-            return;
-        };
-
-        let Some(current_prediction) = project_state.current_prediction.as_mut() else {
-            return;
-        };
-
-        let is_jump = display_type == edit_prediction_types::SuggestionDisplayType::Jump;
-        let previous_shown_with = current_prediction.shown_with;
-
-        if previous_shown_with.is_none() || !is_jump {
-            current_prediction.shown_with = Some(display_type);
-        }
-
-        let is_first_non_jump_show = !current_prediction.was_shown && !is_jump;
-
-        if is_first_non_jump_show {
-            current_prediction.was_shown = true;
-        }
-    }
-
-    fn reject_prediction(
-        &mut self,
-        prediction_id: EditPredictionId,
-        reason: EditPredictionRejectReason,
-        was_shown: bool,
-        model_version: Option<String>,
-        e2e_latency: Option<std::time::Duration>,
-        cx: &App,
-    ) {
-        match self.edit_prediction_model {
-            EditPredictionModel::Zeta => {
-                let is_cloud = !matches!(
-                    all_language_settings(None, cx).edit_predictions.provider,
-                    EditPredictionProvider::OpenAiCompatibleApi
-                );
-
-                if is_cloud {
-                    let organization_id = self
-                        .user_store
-                        .read(cx)
-                        .current_organization()
-                        .map(|organization| organization.id.clone());
-
-                    self.reject_predictions_tx
-                        .unbounded_send(EditPredictionRejectionPayload {
-                            rejection: EditPredictionRejection {
-                                request_id: prediction_id.to_string(),
-                                reason,
-                                was_shown,
-                                model_version,
-                                e2e_latency_ms: e2e_latency.map(|latency| latency.as_millis()),
-                            },
-                            organization_id,
-                        })
-                        .log_err();
-                }
-            }
-            EditPredictionModel::SweepPrompt | EditPredictionModel::Fim { .. } => {}
-        }
     }
 
     fn is_refreshing(&self, project: &Entity<Project>) -> bool {
@@ -2006,109 +1303,9 @@ impl EditPredictionStore {
     pub const THROTTLE_TIMEOUT: Duration = Duration::from_millis(300);
 }
 
-async fn send_settled_batches(
-    client: Arc<Client>,
-    llm_token: LlmApiToken,
-    app_version: Version,
-    ready_predictions_by_organization_id: hash_map::HashMap<
-        Option<OrganizationId>,
-        Vec<(PendingPredictionCapture, String)>,
-        collections::FxBuildHasher,
-    >,
-) {
-    let Some(url) = client
-        .http_client()
-        .build_zed_llm_url("/predict_edits/settled", &[])
-        .context("failed to build edit predictions settled url")
-        .log_err()
-    else {
-        return;
-    };
-
-    for (organization_id, ready_predictions) in ready_predictions_by_organization_id {
-        let mut ready_predictions = ready_predictions.into_iter();
-        loop {
-            let done_batch = ready_predictions
-                .by_ref()
-                .take(MAX_EDIT_PREDICTION_SETTLED_PER_REQUEST);
-            let mut batch = Vec::with_capacity(MAX_EDIT_PREDICTION_SETTLED_PER_REQUEST);
-            for (pending_capture, settled_editable_region) in done_batch {
-                let PendingPredictionCapture {
-                    request_id,
-                    editable_region_before_prediction,
-                    predicted_editable_region,
-                    ts_error_count_before_prediction,
-                    ts_error_count_after_prediction,
-                    model_version,
-                    e2e_latency,
-                    ..
-                } = pending_capture;
-                let kept_rate_result = compute_kept_rate(
-                    &editable_region_before_prediction,
-                    &predicted_editable_region,
-                    &settled_editable_region,
-                );
-
-                batch.push(SettledEditPrediction {
-                    request_id: request_id.0.to_string(),
-                    settled_editable_region: None,
-                    ts_error_count_before_prediction,
-                    ts_error_count_after_prediction,
-                    can_collect_data: false,
-                    is_in_open_source_repo: false,
-                    sample_data: None,
-                    kept_chars: EditPredictionSettledKeptChars {
-                        candidate_new: kept_rate_result.candidate_new_chars,
-                        reference_new: kept_rate_result.reference_new_chars,
-                        candidate_deleted: kept_rate_result.candidate_deleted_chars,
-                        reference_deleted: kept_rate_result.reference_deleted_chars,
-                        kept: kept_rate_result.kept_chars,
-                        correctly_deleted: kept_rate_result.correctly_deleted_chars,
-                        discarded: kept_rate_result.discarded_chars,
-                        context: kept_rate_result.context_chars,
-                        kept_rate: kept_rate_result.kept_rate,
-                        recall_rate: kept_rate_result.recall_rate,
-                    },
-                    example: None,
-                    model_version,
-                    e2e_latency_ms: e2e_latency.as_millis().min(u128::from(u64::MAX)) as u64,
-                });
-            }
-
-            if batch.is_empty() {
-                break;
-            }
-
-            let result = async {
-                let body = SubmitEditPredictionSettledBatchBody { predictions: batch };
-                let compressed = zstd::encode_all(&serde_json::to_vec(&body)?[..], 3)?;
-                EditPredictionStore::send_api_request::<SubmitEditPredictionSettledResponse>(
-                    |builder| {
-                        Ok(builder
-                            .uri(url.as_ref())
-                            .header("Content-Encoding", "zstd")
-                            .body(compressed.clone().into())?)
-                    },
-                    client.clone(),
-                    llm_token.clone(),
-                    organization_id.clone(),
-                    app_version.clone(),
-                )
-                .await?;
-                anyhow::Ok(())
-            }
-            .await;
-
-            if let Err(error) = result {
-                log::error!("failed to submit edit predictions settled: {error:?}");
-            }
-        }
-    }
-}
-
 fn is_ep_store_provider(provider: EditPredictionProvider) -> bool {
     match provider {
-        EditPredictionProvider::Zed | EditPredictionProvider::OpenAiCompatibleApi => true,
+        EditPredictionProvider::OpenAiCompatibleApi => true,
         EditPredictionProvider::None => false,
     }
 }
@@ -2126,17 +1323,15 @@ impl EditPredictionStore {
         ) -> Task<Result<Option<(EditPredictionResult, EntityId)>>>
         + 'static,
     ) {
-        let (needs_acceptance_tracking, max_pending_predictions) =
+        let max_pending_predictions =
             match all_language_settings(None, cx).edit_predictions.provider {
-                EditPredictionProvider::Zed => (true, 2),
-                EditPredictionProvider::OpenAiCompatibleApi => (false, 2),
+                EditPredictionProvider::OpenAiCompatibleApi => 2,
                 EditPredictionProvider::None => {
                     log::error!("queue_prediction_refresh called with non-store provider");
                     return;
                 }
             };
 
-        let drop_on_cancel = !needs_acceptance_tracking;
         let throttle_timeout = Self::THROTTLE_TIMEOUT;
         let project_state = self.get_or_init_project(&project, cx);
         let pending_prediction_id = project_state.next_pending_prediction_id;
@@ -2192,16 +1387,10 @@ impl EditPredictionStore {
             })
             .ok();
             if is_cancelled {
-                return None;
+                return;
             }
 
             let new_prediction_result = do_refresh(this.clone(), cx).await.log_err().flatten();
-            let new_prediction_metadata = new_prediction_result.as_ref().map(|(result, _)| {
-                (
-                    result.prediction.id.clone(),
-                    result.prediction.model_version.clone(),
-                )
-            });
 
             // When a prediction completes, remove it from the pending list, and cancel
             // any pending predictions that were enqueued before it.
@@ -2218,51 +1407,24 @@ impl EditPredictionStore {
                     let EditPredictionResult {
                         prediction,
                         reject_reason,
-                        e2e_latency,
+                        ..
                     } = prediction_result;
 
-                    if let Some(reject_reason) = reject_reason {
-                        let prediction_id = prediction.id.clone();
-                        let model_version = prediction.model_version.clone();
-
-                        this.reject_prediction(
-                            prediction_id,
-                            reject_reason,
-                            false,
-                            model_version,
-                            Some(e2e_latency),
-                            cx,
-                        );
-
+                    if reject_reason.is_some() {
                         None
                     } else {
                         let new_prediction = CurrentEditPrediction {
                             requested_by,
                             prediction,
-                            was_shown: false,
-                            shown_with: None,
-                            e2e_latency,
                         };
 
                         if let Some(current_prediction) = project_state.current_prediction.as_ref()
                         {
                             if new_prediction.should_replace_prediction(&current_prediction, cx) {
-                                this.reject_current_prediction(
-                                    EditPredictionRejectReason::Replaced,
-                                    &project,
-                                    cx,
-                                );
+                                this.reject_current_prediction(&project);
 
                                 Some(new_prediction)
                             } else {
-                                this.reject_prediction(
-                                    new_prediction.prediction.id,
-                                    EditPredictionRejectReason::CurrentPreferred,
-                                    false,
-                                    new_prediction.prediction.model_version,
-                                    Some(new_prediction.e2e_latency),
-                                    cx,
-                                );
                                 None
                             }
                         } else {
@@ -2284,7 +1446,7 @@ impl EditPredictionStore {
                     if pending_prediction.id == pending_prediction_id {
                         pending_predictions.remove(ix);
                         for pending_prediction in pending_predictions.drain(0..ix) {
-                            project_state.cancel_pending_prediction(pending_prediction, cx)
+                            project_state.cancel_pending_prediction(pending_prediction)
                         }
                         break;
                     }
@@ -2293,8 +1455,6 @@ impl EditPredictionStore {
                 cx.notify();
             })
             .ok();
-
-            new_prediction_metadata
         });
 
         if project_state.pending_predictions.len() < max_pending_predictions {
@@ -2303,7 +1463,6 @@ impl EditPredictionStore {
                 .push(PendingPrediction {
                     id: pending_prediction_id,
                     task,
-                    drop_on_cancel,
                 })
                 .unwrap();
         } else {
@@ -2313,10 +1472,9 @@ impl EditPredictionStore {
                 .push(PendingPrediction {
                     id: pending_prediction_id,
                     task,
-                    drop_on_cancel,
                 })
                 .unwrap();
-            project_state.cancel_pending_prediction(pending_prediction, cx);
+            project_state.cancel_pending_prediction(pending_prediction);
         }
     }
 
@@ -2345,32 +1503,6 @@ impl EditPredictionStore {
         trigger: PredictEditsRequestTrigger,
         cx: &mut Context<Self>,
     ) -> Task<Result<Option<EditPredictionResult>>> {
-        let is_cloud_zeta = matches!(self.edit_prediction_model, EditPredictionModel::Zeta)
-            && !matches!(
-                all_language_settings(None, cx).edit_predictions.provider,
-                EditPredictionProvider::OpenAiCompatibleApi
-            );
-        if is_cloud_zeta && !self.client.cloud_client().has_credentials() {
-            return Task::ready(Ok(None));
-        }
-
-        // Cloud rejects these requests too; skipping them avoids futile round trips.
-        if is_cloud_zeta
-            && self
-                .user_store
-                .read(cx)
-                .current_organization_has_no_active_subscription()
-        {
-            return Task::ready(Ok(None));
-        }
-
-        if is_cloud_zeta && self.request_backoff_active(cx) {
-            log::debug!(
-                "Skipping Zeta edit prediction request while backing off after Cloud timeout"
-            );
-            return Task::ready(Ok(None));
-        }
-
         self.get_or_init_project(&project, cx);
         let (stored_events, debug_tx) = {
             let project_state = self.projects.get(&project.entity_id()).unwrap();
@@ -2387,235 +1519,25 @@ impl EditPredictionStore {
             Point::new(diagnostic_search_start, 0)..Point::new(diagnostic_search_end, 0);
 
         let related_files = self.context_for_project(&project, cx);
-        let allow_jump = is_cloud_zeta && cx.has_flag::<EditPredictionJumpsFeatureFlag>();
-        let mode = match all_language_settings(snapshot.file(), cx).edit_predictions_mode() {
-            EditPredictionsMode::Eager => PredictEditsMode::Eager,
-            EditPredictionsMode::Subtle => PredictEditsMode::Subtle,
-        };
-
-        let editable_context = allow_jump.then(|| {
-            self.collect_editable_context(
-                project.clone(),
-                active_buffer.clone(),
-                position,
-                Vec::new(),
-                vec![ContextSource::CurrentFile, ContextSource::EditHistory],
-                cx,
-            )
-        });
         let inputs = EditPredictionModelInput {
-            project: project.clone(),
             buffer: active_buffer,
             snapshot,
             position,
             events,
             stored_events,
             related_files,
-            editable_context,
-            mode,
             trigger,
             diagnostic_search_range,
             debug_tx,
-            allow_jump,
         };
 
         let task = match self.edit_prediction_model {
-            EditPredictionModel::Zeta => zeta::request_prediction_with_zeta(self, inputs, cx),
+            EditPredictionModel::Zeta => zeta::request_prediction_with_zeta(inputs, cx),
             EditPredictionModel::Fim { format } => fim::request_prediction(inputs, format, cx),
             EditPredictionModel::SweepPrompt => sweep_prompt::request_prediction(inputs, cx),
         };
 
         task
-    }
-
-    async fn send_raw_llm_request(
-        request: RawCompletionRequest,
-        client: Arc<Client>,
-        custom_url: Option<Arc<Url>>,
-        llm_token: LlmApiToken,
-        organization_id: Option<OrganizationId>,
-        app_version: Version,
-    ) -> Result<(RawCompletionResponse, Option<EditPredictionUsage>)> {
-        let url = if let Some(custom_url) = custom_url {
-            custom_url.as_ref().clone()
-        } else {
-            client
-                .http_client()
-                .build_zed_llm_url("/predict_edits/raw", &[])?
-        };
-
-        Self::send_api_request(
-            |builder| {
-                let req = builder
-                    .uri(url.as_ref())
-                    .body(serde_json::to_string(&request)?.into());
-                Ok(req?)
-            },
-            client,
-            llm_token,
-            organization_id,
-            app_version,
-        )
-        .await
-    }
-
-    pub(crate) async fn send_v3_request(
-        input: Zeta2PromptInput,
-        preferred_experiment: Option<String>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        organization_id: Option<OrganizationId>,
-        app_version: Version,
-        trigger: PredictEditsRequestTrigger,
-        mode: PredictEditsMode,
-    ) -> Result<(PredictEditsV3Response, Option<EditPredictionUsage>)> {
-        let request = PredictEditsV3Request { input };
-        Self::send_predict_edits_request(
-            "/predict_edits/v3",
-            request,
-            preferred_experiment,
-            client,
-            llm_token,
-            organization_id,
-            app_version,
-            trigger,
-            mode,
-        )
-        .await
-    }
-
-    pub(crate) async fn send_v4_request(
-        input: Zeta3PromptInput,
-        preferred_experiment: Option<String>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        organization_id: Option<OrganizationId>,
-        app_version: Version,
-        trigger: PredictEditsRequestTrigger,
-        mode: PredictEditsMode,
-    ) -> Result<(PredictEditsV4Response, Option<EditPredictionUsage>)> {
-        let request = PredictEditsV4Request { input };
-        Self::send_predict_edits_request(
-            "/predict_edits/v4",
-            request,
-            preferred_experiment,
-            client,
-            llm_token,
-            organization_id,
-            app_version,
-            trigger,
-            mode,
-        )
-        .await
-    }
-
-    async fn send_predict_edits_request<Req, Res>(
-        path: &str,
-        request: Req,
-        preferred_experiment: Option<String>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        organization_id: Option<OrganizationId>,
-        app_version: Version,
-        trigger: PredictEditsRequestTrigger,
-        mode: PredictEditsMode,
-    ) -> Result<(Res, Option<EditPredictionUsage>)>
-    where
-        Req: serde::Serialize,
-        Res: serde::de::DeserializeOwned,
-    {
-        let url = client.http_client().build_zed_llm_url(path, &[])?;
-        let request_id = uuid::Uuid::new_v4().to_string();
-
-        let json_bytes = serde_json::to_vec(&request)?;
-        let compressed = zstd::encode_all(&json_bytes[..], 3)?;
-
-        Self::send_api_request(
-            |builder| {
-                let builder = builder
-                    .uri(url.as_ref())
-                    .header("Content-Encoding", "zstd")
-                    .header(PREDICT_EDITS_MODE_HEADER_NAME, mode.as_ref())
-                    .header(PREDICT_EDITS_REQUEST_ID_HEADER_NAME, request_id.as_str())
-                    .header(PREDICT_EDITS_TRIGGER_HEADER_NAME, trigger.as_ref());
-                let builder = if let Some(preferred_experiment) = preferred_experiment.as_deref() {
-                    builder.header(PREFERRED_EXPERIMENT_HEADER_NAME, preferred_experiment)
-                } else {
-                    builder
-                };
-                let req = builder.body(compressed.clone().into());
-                Ok(req?)
-            },
-            client,
-            llm_token,
-            organization_id,
-            app_version,
-        )
-        .await
-    }
-
-    async fn send_api_request<Res>(
-        build: impl Fn(http_client::http::request::Builder) -> Result<http_client::Request<AsyncBody>>,
-        client: Arc<Client>,
-        llm_token: LlmApiToken,
-        organization_id: Option<OrganizationId>,
-        app_version: Version,
-    ) -> Result<(Res, Option<EditPredictionUsage>)>
-    where
-        Res: DeserializeOwned,
-    {
-        let organization_id =
-            organization_id.ok_or_else(|| anyhow!("No organization selected."))?;
-
-        let response = client
-            .authenticated_llm_request(&llm_token, organization_id, |token| {
-                build(
-                    http_client::Request::builder()
-                        .method(Method::POST)
-                        .header("Content-Type", "application/json")
-                        .header(ZED_VERSION_HEADER_NAME, app_version.to_string())
-                        .header("Authorization", format!("Bearer {token}")),
-                )
-            })
-            .await?;
-
-        Self::process_api_response(response, &app_version).await
-    }
-
-    async fn process_api_response<Res>(
-        mut response: http_client::Response<AsyncBody>,
-        app_version: &Version,
-    ) -> Result<(Res, Option<EditPredictionUsage>)>
-    where
-        Res: DeserializeOwned,
-    {
-        if let Some(minimum_required_version) = response
-            .headers()
-            .get(MINIMUM_REQUIRED_VERSION_HEADER_NAME)
-            .and_then(|version| Version::from_str(version.to_str().ok()?).ok())
-        {
-            anyhow::ensure!(
-                *app_version >= minimum_required_version,
-                ZedUpdateRequiredError {
-                    minimum_version: minimum_required_version
-                }
-            );
-        }
-
-        if response.status().is_success() {
-            let usage = EditPredictionUsage::from_headers(response.headers()).ok();
-            let mut body = Vec::new();
-            response.body_mut().read_to_end(&mut body).await?;
-            Ok((serde_json::from_slice(&body)?, usage))
-        } else {
-            let status = response.status();
-            let mut body = String::new();
-            response.body_mut().read_to_string(&mut body).await?;
-            if status == http_client::http::StatusCode::REQUEST_TIMEOUT {
-                return Err(anyhow::Error::new(CloudRequestTimeoutError));
-            }
-            anyhow::bail!("Request failed with status: {status:?}\nBody: {body}");
-        }
     }
 
     pub fn refresh_context(
@@ -2630,50 +1552,6 @@ impl EditPredictionStore {
             .update(cx, |store, cx| {
                 store.refresh(buffer.clone(), cursor_position, cx);
             });
-    }
-
-    pub fn collect_editable_context(
-        &mut self,
-        project: Entity<Project>,
-        buffer: Entity<language::Buffer>,
-        cursor_position: language::Anchor,
-        oracle_targets: Vec<edit_prediction_context::OracleTarget>,
-        context_sources: Vec<ContextSource>,
-        cx: &mut Context<Self>,
-    ) -> Task<anyhow::Result<Vec<RelatedFile>>> {
-        use edit_prediction_context::{EditHistoryContextEntry, collect_editable_context};
-
-        let buffers_by_id = project.read(cx).opened_buffers(cx).into_iter().fold(
-            HashMap::default(),
-            |mut buffers_by_id, buffer| {
-                buffers_by_id.insert(buffer.read(cx).remote_id(), buffer.clone());
-                buffers_by_id
-            },
-        );
-        let edit_history = self
-            .edit_history_for_project(&project, cx)
-            .into_iter()
-            .filter_map(|event| {
-                let buffer = buffers_by_id.get(&event.old_snapshot.remote_id())?.clone();
-                Some(EditHistoryContextEntry {
-                    buffer,
-                    edited_range: event.total_edit_range,
-                })
-            })
-            .collect();
-
-        cx.spawn(async move |_, cx| {
-            collect_editable_context(
-                project,
-                buffer,
-                cursor_position,
-                edit_history,
-                oracle_targets,
-                context_sources,
-                cx,
-            )
-            .await
-        })
     }
 
     #[cfg(feature = "cli-support")]
@@ -2822,97 +1700,6 @@ fn merge_anchor_ranges(
         right.end
     };
     start..end
-}
-
-#[derive(Error, Debug)]
-#[error(
-    "You must update to Zed version {minimum_version} or higher to continue using edit predictions."
-)]
-pub struct ZedUpdateRequiredError {
-    minimum_version: Version,
-}
-
-#[derive(Error, Debug)]
-#[error("Cloud request timed out")]
-pub(crate) struct CloudRequestTimeoutError;
-
-/// Returns whether the user is set up to use Zed's hosted edit predictions but their plan
-/// doesn't include them. Other providers, including OpenAI-compatible servers that
-/// run Zeta, don't go through Zed's servers and are unaffected.
-pub fn zed_edit_predictions_excluded_from_plan(user_store: &UserStore, cx: &App) -> bool {
-    all_language_settings(None, cx).edit_predictions.provider == EditPredictionProvider::Zed
-        && user_store.edit_predictions_excluded_from_plan()
-}
-
-/// Returns whether Zed's edit predictions should be treated as turned off: the user's plan
-/// doesn't include them and Zed is only their provider by default. Users who explicitly chose
-/// Zed keep the status bar button, which explains why predictions aren't available.
-pub fn zed_edit_predictions_off_for_plan(user_store: &UserStore, cx: &App) -> bool {
-    let provider_explicitly_chosen = cx
-        .global::<SettingsStore>()
-        .raw_user_settings()
-        .and_then(|settings| {
-            settings
-                .content
-                .project
-                .all_languages
-                .edit_predictions
-                .as_ref()?
-                .provider
-        })
-        .is_some();
-
-    !provider_explicitly_chosen && zed_edit_predictions_excluded_from_plan(user_store, cx)
-}
-
-struct FreePlanEditPredictionsEndedNotice;
-
-impl Dismissable for FreePlanEditPredictionsEndedNotice {
-    const KEY: &'static str = "free-plan-edit-predictions-ended-notice";
-}
-
-fn show_free_plan_edit_predictions_ended_notice_once(user_store: &Entity<UserStore>, cx: &mut App) {
-    // Accepted predictions are metered per billing period, so a nonzero count identifies users
-    // who were actually relying on edit predictions rather than just having the default provider.
-    let has_accepted_predictions = user_store
-        .read(cx)
-        .edit_prediction_usage()
-        .is_some_and(|usage| usage.amount > 0);
-
-    if !has_accepted_predictions
-        || !zed_edit_predictions_excluded_from_plan(user_store.read(cx), cx)
-        || FreePlanEditPredictionsEndedNotice::dismissed(cx)
-    {
-        return;
-    }
-
-    // Recorded when shown rather than when dismissed, so users see this once even if they
-    // never interact with it.
-    FreePlanEditPredictionsEndedNotice::set_dismissed(true, cx);
-    telemetry::event!("Free Plan Edit Predictions Ended Notice Shown");
-
-    show_app_notification(
-        NotificationId::unique::<FreePlanEditPredictionsEndedNotice>(),
-        cx,
-        |cx| {
-            cx.new(|cx| {
-                MessageNotification::new(
-                    "Edit predictions are no longer included in the Free plan. \
-                    Upgrade to Pro for unlimited edit predictions.",
-                    cx,
-                )
-                .primary_message("Upgrade")
-                .primary_on_click(|_window, cx| {
-                    telemetry::event!(
-                        "Upgrade To Pro Clicked",
-                        state = "free-plan-edit-predictions-ended"
-                    );
-                    cx.open_url(&zed_urls::upgrade_to_zed_pro_url(cx));
-                })
-                .show_suppress_button(false)
-            })
-        },
-    );
 }
 
 pub fn init(cx: &mut App) {

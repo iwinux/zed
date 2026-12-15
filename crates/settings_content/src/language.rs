@@ -93,14 +93,12 @@ impl merge_from::MergeFrom for AllLanguageSettingsContent {
 pub enum EditPredictionProvider {
     #[default]
     None,
-    Zed,
     OpenAiCompatibleApi,
 }
 
 impl EditPredictionProvider {
     pub fn display_name(&self) -> Option<&'static str> {
         match self {
-            EditPredictionProvider::Zed => Some("Zed AI"),
             EditPredictionProvider::None => None,
             EditPredictionProvider::OpenAiCompatibleApi => Some("OpenAI-Compatible API"),
         }
@@ -145,8 +143,6 @@ pub struct EditPredictionSettingsContent {
     pub mode: Option<EditPredictionsMode>,
     /// Settings specific to using custom OpenAI-compatible servers for edit prediction.
     pub open_ai_compatible_api: Option<CustomEditPredictionProviderSettingsContent>,
-    /// Settings specific to Zed's Edit Predictions provider.
-    pub zed: Option<ZedEditPredictionSettingsContent>,
 }
 
 #[with_fallible_options]
@@ -204,17 +200,6 @@ pub enum EditPredictionPromptFormatContent {
     Codestral,
     Glm,
     Sweep,
-}
-
-/// Settings specific to Zed's Edit Predictions provider.
-#[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct ZedEditPredictionSettingsContent {
-    /// The debounce delay in milliseconds before automatically requesting a prediction
-    /// after typing stops. Set to 0 to request predictions immediately.
-    ///
-    /// Default: 0
-    pub prediction_debounce: Option<DelayMs>,
 }
 
 /// The mode in which edit predictions should be displayed.

@@ -14,13 +14,10 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
-client.workspace = true
-cloud_llm_client.workspace = true
 command_palette_hooks.workspace = true
 edit_prediction_types.workspace = true
 edit_prediction.workspace = true
 editor.workspace = true
-feature_flags.workspace = true
 fs.workspace = true
 futures.workspace = true
 gpui.workspace = true

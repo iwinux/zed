@@ -1,26 +1,12 @@
-use client::{
-    Credentials, RefreshLlmTokenListener, UserStore,
-    test::{FakeServer, make_get_authenticated_user_response},
-};
-use clock::FakeSystemClock;
 use clock::ReplicaId;
-use cloud_api_types::{
-    CreateLlmTokenResponse, KnownOrUnknown, LlmToken, Organization, OrganizationConfiguration,
-    OrganizationEditPredictionConfiguration, OrganizationId, Plan, SettledEditPrediction,
-    SubmitEditPredictionSettledBatchBody, SubmitEditPredictionSettledResponse,
-};
 use cloud_llm_client::{
-    EditPredictionRejectReason, EditPredictionRejection, PredictEditsRequestTrigger,
-    RejectEditPredictionsBody, UsageLimit,
+    PredictEditsRequestTrigger,
     predict_edits_v3::{
-        PredictEditsV3Request, PredictEditsV3Response, RawCompletionChoice, RawCompletionRequest,
-        RawCompletionResponse, RawCompletionUsage,
+        RawCompletionChoice, RawCompletionRequest, RawCompletionResponse, RawCompletionUsage,
     },
-    predict_edits_v4::{PredictEditsV4Request, PredictEditsV4Response},
 };
 use db::AppDatabase;
 use edit_prediction_types::EditPredictionRequestTrigger;
-use feature_flags::FeatureFlagsSettings;
 use futures::{
     AsyncReadExt, FutureExt, StreamExt,
     channel::{mpsc, oneshot},
@@ -28,12 +14,12 @@ use futures::{
 use gpui::App;
 use gpui::{
     Entity, TestAppContext, UpdateGlobal,
-    http_client::{FakeHttpClient, Response},
+    http_client::{self, FakeHttpClient, Method, Response},
 };
 use indoc::indoc;
 use language::{
     Anchor, Buffer, Capability, Diagnostic, DiagnosticEntry, DiagnosticSet, DiagnosticSeverity,
-    Point, unified_diff_with_offsets,
+    Point,
 };
 use lsp::LanguageServerId;
 use parking_lot::Mutex;
@@ -47,21 +33,16 @@ use util::{
     test::{TextRangeMarker, marked_text_ranges_by},
 };
 use uuid::Uuid;
-use zeta_prompt::Zeta2PromptInput;
+use zeta_prompt::{CURSOR_MARKER, Zeta2PromptInput, seed_coder, udiff::apply_diff_to_string};
 
 use crate::prediction::EditPredictionInputs;
-use crate::udiff::apply_diff_to_string;
-use crate::{
-    BufferEditPrediction, EDIT_PREDICTION_SETTLED_QUIESCENCE, EditPredictionId,
-    EditPredictionStore, REJECT_REQUEST_DEBOUNCE, REQUEST_TIMEOUT_BACKOFF,
-};
+use crate::{BufferEditPrediction, EditPredictionId, EditPredictionStore};
 
 use super::*;
 
 #[gpui::test]
 async fn test_current_state(cx: &mut TestAppContext) {
     let (ep_store, mut requests) = init_test_with_fake_client(cx);
-    cx.update(|cx| set_jumps_feature_flag_override(cx, "on"));
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
         "/root",
@@ -101,12 +82,12 @@ async fn test_current_state(cx: &mut TestAppContext) {
             cx,
         )
     });
-    let (_request, respond_tx) = requests.predict_v4.next().await.unwrap();
+    let (request, respond_tx) = requests.predict.next().await.unwrap();
 
     respond_tx
-        .send(PredictEditsV4Response {
-            request_id: Uuid::new_v4().to_string(),
-            patch: indoc! {r"
+        .send(model_response(
+            &request,
+            indoc! {r"
                 --- a/root/1.txt
                 +++ b/root/1.txt
                 @@ ... @@
@@ -114,10 +95,8 @@ async fn test_current_state(cx: &mut TestAppContext) {
                 -How
                 +How are you?
                  Bye
-            "}
-            .to_string(),
-            model_version: None,
-        })
+            "},
+        ))
         .unwrap();
 
     cx.run_until_parked();
@@ -129,15 +108,14 @@ async fn test_current_state(cx: &mut TestAppContext) {
         assert_matches!(prediction, BufferEditPrediction::Local { .. });
     });
 
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.reject_current_prediction(EditPredictionRejectReason::Discarded, &project, cx);
+    ep_store.update(cx, |ep_store, _cx| {
+        ep_store.reject_current_prediction(&project);
     });
 }
 
 #[gpui::test]
 async fn test_refresh_prediction_from_buffer_honors_debounce_duration(cx: &mut TestAppContext) {
     let (ep_store, mut requests) = init_test_with_fake_client(cx);
-    cx.update(|cx| set_jumps_feature_flag_override(cx, "on"));
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
         "/root",
@@ -174,19 +152,18 @@ async fn test_refresh_prediction_from_buffer_honors_debounce_duration(cx: &mut T
     cx.run_until_parked();
 
     // The configured debounce duration should prevent the request from being sent immediately.
-    assert_no_predict_request_ready(&mut requests.predict_v4);
+    assert_no_predict_request_ready(&mut requests.predict);
 
     cx.background_executor
         .advance_clock(Duration::from_millis(150));
     cx.run_until_parked();
 
-    let (_request, respond_tx) = requests.predict_v4.next().await.unwrap();
+    let (request, respond_tx) = requests.predict.next().await.unwrap();
     respond_tx
-        .send(PredictEditsV4Response {
-            request_id: Uuid::new_v4().to_string(),
-            patch: "--- a/root/foo.md\n+++ b/root/foo.md\n@@ ... @@\n Hello!\n+world\n".to_string(),
-            model_version: None,
-        })
+        .send(model_response(
+            &request,
+            "--- a/root/foo.md\n+++ b/root/foo.md\n@@ ... @@\n Hello!\n+world\n",
+        ))
         .unwrap();
 
     cx.run_until_parked();
@@ -263,68 +240,6 @@ async fn test_simple_request(cx: &mut TestAppContext) {
         language::Point::new(1, 3)
     );
     assert_eq!(prediction.edits[0].1.as_ref(), " are you?");
-}
-
-#[gpui::test]
-async fn test_zeta_request_sends_settled_body_when_data_collection_is_disabled(
-    cx: &mut TestAppContext,
-) {
-    let (ep_store, mut requests) = init_test_with_fake_client(cx);
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        "/root",
-        json!({
-            "foo.md":  "Hello!\nHow\nBye\n"
-        }),
-    )
-    .await;
-    let project = Project::test(fs, vec![path!("/root").as_ref()], cx).await;
-
-    let buffer = project
-        .update(cx, |project, cx| {
-            let path = project.find_project_path(path!("root/foo.md"), cx).unwrap();
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-    let snapshot = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let position = snapshot.anchor_before(language::Point::new(1, 3));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_buffer(&buffer, &project, cx);
-    });
-
-    let prediction_task = ep_store.update(cx, |ep_store, cx| {
-        ep_store.request_prediction(
-            &project,
-            &buffer,
-            position,
-            PredictEditsRequestTrigger::Other,
-            cx,
-        )
-    });
-
-    let (request, respond_tx) = requests.predict.next().await.unwrap();
-    assert!(!request.input.can_collect_data);
-    respond_tx
-        .send(model_response(&request, SIMPLE_DIFF))
-        .unwrap();
-
-    prediction_task.await.unwrap().unwrap();
-    cx.run_until_parked();
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE);
-    cx.run_until_parked();
-
-    let settled_request = requests
-        .settled
-        .next()
-        .now_or_never()
-        .flatten()
-        .expect("settled request should be sent");
-    assert!(!settled_request.can_collect_data);
-    assert_eq!(settled_request.settled_editable_region, None);
-    assert_eq!(settled_request.sample_data, None);
 }
 
 #[gpui::test]
@@ -1383,9 +1298,7 @@ async fn test_empty_prediction(cx: &mut TestAppContext) {
     });
 
     let (request, respond_tx) = requests.predict.next().await.unwrap();
-    let mut response = model_response(&request, "");
-    response.model_version = Some("zeta2:test-empty".to_string());
-    let id = response.request_id.clone();
+    let response = model_response(&request, "");
     respond_tx.send(response).unwrap();
 
     cx.run_until_parked();
@@ -1397,33 +1310,6 @@ async fn test_empty_prediction(cx: &mut TestAppContext) {
                 .is_none()
         );
     });
-
-    // prediction is reported as rejected
-    let (reject_request, _) = requests.reject.next().await.unwrap();
-
-    assert_eq!(
-        &reject_request.rejections,
-        &[EditPredictionRejection {
-            request_id: id.clone(),
-            reason: EditPredictionRejectReason::Empty,
-            was_shown: false,
-            model_version: Some("zeta2:test-empty".to_string()),
-            e2e_latency_ms: Some(0),
-        }]
-    );
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE);
-    cx.run_until_parked();
-
-    let settled_request = requests
-        .settled
-        .next()
-        .now_or_never()
-        .flatten()
-        .expect("empty prediction should still send settled request");
-    assert_eq!(settled_request.request_id, id);
-    assert_eq!(settled_request.settled_editable_region, None);
-    assert_eq!(settled_request.sample_data, None);
 }
 
 #[gpui::test]
@@ -1466,9 +1352,7 @@ async fn test_interpolated_empty(cx: &mut TestAppContext) {
         buffer.edit([(10..10, " are you?")], None, cx);
     });
 
-    let mut response = model_response(&request, SIMPLE_DIFF);
-    response.model_version = Some("zeta2:test-interpolated-empty".to_string());
-    let id = response.request_id.clone();
+    let response = model_response(&request, SIMPLE_DIFF);
     respond_tx.send(response).unwrap();
 
     cx.run_until_parked();
@@ -1480,19 +1364,6 @@ async fn test_interpolated_empty(cx: &mut TestAppContext) {
                 .is_none()
         );
     });
-
-    let (reject_request, _) = requests.reject.next().await.unwrap();
-
-    assert_eq!(
-        &reject_request.rejections,
-        &[EditPredictionRejection {
-            request_id: id,
-            reason: EditPredictionRejectReason::InterpolatedEmpty,
-            was_shown: false,
-            model_version: Some("zeta2:test-interpolated-empty".to_string()),
-            e2e_latency_ms: Some(0),
-        }]
-    );
 }
 
 #[gpui::test]
@@ -1535,9 +1406,7 @@ async fn test_interpolate_failed(cx: &mut TestAppContext) {
         buffer.edit([(10..10, " is it?")], None, cx);
     });
 
-    let mut response = model_response(&request, SIMPLE_DIFF);
-    response.model_version = Some("zeta2:test-interpolate-failed".to_string());
-    let id = response.request_id.clone();
+    let response = model_response(&request, SIMPLE_DIFF);
     respond_tx.send(response).unwrap();
 
     cx.run_until_parked();
@@ -1549,19 +1418,6 @@ async fn test_interpolate_failed(cx: &mut TestAppContext) {
                 .is_none()
         );
     });
-
-    let (reject_request, _) = requests.reject.next().await.unwrap();
-
-    assert_eq!(
-        &reject_request.rejections,
-        &[EditPredictionRejection {
-            request_id: id,
-            reason: EditPredictionRejectReason::InterpolateFailed,
-            was_shown: false,
-            model_version: Some("zeta2:test-interpolate-failed".to_string()),
-            e2e_latency_ms: Some(0),
-        }]
-    );
 }
 
 const SIMPLE_DIFF: &str = indoc! { r"
@@ -1610,7 +1466,7 @@ async fn test_replace_current(cx: &mut TestAppContext) {
 
     let (request, respond_tx) = requests.predict.next().await.unwrap();
     let first_response = model_response(&request, SIMPLE_DIFF);
-    let first_id = first_response.request_id.clone();
+    let first_id = first_response.id.clone();
     respond_tx.send(first_response).unwrap();
 
     cx.run_until_parked();
@@ -1640,7 +1496,7 @@ async fn test_replace_current(cx: &mut TestAppContext) {
 
     let (request, respond_tx) = requests.predict.next().await.unwrap();
     let second_response = model_response(&request, SIMPLE_DIFF);
-    let second_id = second_response.request_id.clone();
+    let second_id = second_response.id.clone();
     respond_tx.send(second_response).unwrap();
 
     cx.run_until_parked();
@@ -1656,20 +1512,6 @@ async fn test_replace_current(cx: &mut TestAppContext) {
             second_id
         );
     });
-
-    // first is reported as replaced
-    let (reject_request, _) = requests.reject.next().await.unwrap();
-
-    assert_eq!(
-        &reject_request.rejections,
-        &[EditPredictionRejection {
-            request_id: first_id,
-            reason: EditPredictionRejectReason::Replaced,
-            was_shown: false,
-            model_version: None,
-            e2e_latency_ms: Some(0),
-        }]
-    );
 }
 
 #[gpui::test]
@@ -1708,7 +1550,7 @@ async fn test_current_preferred(cx: &mut TestAppContext) {
 
     let (request, respond_tx) = requests.predict.next().await.unwrap();
     let first_response = model_response(&request, SIMPLE_DIFF);
-    let first_id = first_response.request_id.clone();
+    let first_id = first_response.id.clone();
     respond_tx.send(first_response).unwrap();
 
     cx.run_until_parked();
@@ -1738,7 +1580,7 @@ async fn test_current_preferred(cx: &mut TestAppContext) {
 
     let (request, respond_tx) = requests.predict.next().await.unwrap();
     // worse than current prediction
-    let mut second_response = model_response(
+    let second_response = model_response(
         &request,
         indoc! { r"
             --- a/root/foo.md
@@ -1750,8 +1592,6 @@ async fn test_current_preferred(cx: &mut TestAppContext) {
              Bye
         "},
     );
-    second_response.model_version = Some("zeta2:test-current-preferred".to_string());
-    let second_id = second_response.request_id.clone();
     respond_tx.send(second_response).unwrap();
 
     cx.run_until_parked();
@@ -1767,20 +1607,6 @@ async fn test_current_preferred(cx: &mut TestAppContext) {
             first_id
         );
     });
-
-    // second is reported as rejected
-    let (reject_request, _) = requests.reject.next().await.unwrap();
-
-    assert_eq!(
-        &reject_request.rejections,
-        &[EditPredictionRejection {
-            request_id: second_id,
-            reason: EditPredictionRejectReason::CurrentPreferred,
-            was_shown: false,
-            model_version: Some("zeta2:test-current-preferred".to_string()),
-            e2e_latency_ms: Some(0),
-        }]
-    );
 }
 
 #[gpui::test]
@@ -1838,7 +1664,7 @@ async fn test_cancel_earlier_pending_requests(cx: &mut TestAppContext) {
 
     // second responds first
     let second_response = model_response(&request, SIMPLE_DIFF);
-    let second_id = second_response.request_id.clone();
+    let second_id = second_response.id.clone();
     respond_second.send(second_response).unwrap();
 
     cx.run_until_parked();
@@ -1855,10 +1681,11 @@ async fn test_cancel_earlier_pending_requests(cx: &mut TestAppContext) {
         );
     });
 
-    let mut first_response = model_response(&request1, SIMPLE_DIFF);
-    first_response.model_version = Some("zeta2:test-canceled".to_string());
-    let first_id = first_response.request_id.clone();
-    respond_first.send(first_response).unwrap();
+    let first_response = model_response(&request1, SIMPLE_DIFF);
+    assert!(
+        respond_first.send(first_response).is_err(),
+        "the cancelled first request should have been dropped"
+    );
 
     cx.run_until_parked();
 
@@ -1873,22 +1700,6 @@ async fn test_cancel_earlier_pending_requests(cx: &mut TestAppContext) {
             second_id
         );
     });
-
-    // first is reported as rejected
-    let (reject_request, _) = requests.reject.next().await.unwrap();
-
-    cx.run_until_parked();
-
-    assert_eq!(
-        &reject_request.rejections,
-        &[EditPredictionRejection {
-            request_id: first_id,
-            reason: EditPredictionRejectReason::Canceled,
-            was_shown: false,
-            model_version: Some("zeta2:test-canceled".to_string()),
-            e2e_latency_ms: None,
-        }]
-    );
 }
 
 #[gpui::test]
@@ -1973,7 +1784,7 @@ async fn test_cancel_second_on_third_request(cx: &mut TestAppContext) {
     let (request3, respond_third) = requests.predict.next().await.unwrap();
 
     let first_response = model_response(&request1, SIMPLE_DIFF);
-    let first_id = first_response.request_id.clone();
+    let first_id = first_response.id.clone();
     respond_first.send(first_response).unwrap();
 
     cx.run_until_parked();
@@ -1990,10 +1801,11 @@ async fn test_cancel_second_on_third_request(cx: &mut TestAppContext) {
         );
     });
 
-    let mut cancelled_response = model_response(&request2, SIMPLE_DIFF);
-    cancelled_response.model_version = Some("zeta2:test-canceled-second".to_string());
-    let cancelled_id = cancelled_response.request_id.clone();
-    respond_second.send(cancelled_response).unwrap();
+    let cancelled_response = model_response(&request2, SIMPLE_DIFF);
+    assert!(
+        respond_second.send(cancelled_response).is_err(),
+        "the cancelled second request should have been dropped"
+    );
 
     cx.run_until_parked();
 
@@ -2010,7 +1822,7 @@ async fn test_cancel_second_on_third_request(cx: &mut TestAppContext) {
     });
 
     let third_response = model_response(&request3, SIMPLE_DIFF);
-    let third_response_id = third_response.request_id.clone();
+    let third_response_id = third_response.id.clone();
     respond_third.send(third_response).unwrap();
 
     cx.run_until_parked();
@@ -2026,243 +1838,6 @@ async fn test_cancel_second_on_third_request(cx: &mut TestAppContext) {
             third_response_id
         );
     });
-
-    // second is reported as rejected
-    let (reject_request, _) = requests.reject.next().await.unwrap();
-
-    cx.run_until_parked();
-
-    assert_eq!(
-        &reject_request.rejections,
-        &[
-            EditPredictionRejection {
-                request_id: cancelled_id,
-                reason: EditPredictionRejectReason::Canceled,
-                was_shown: false,
-                model_version: Some("zeta2:test-canceled-second".to_string()),
-                e2e_latency_ms: None,
-            },
-            EditPredictionRejection {
-                request_id: first_id,
-                reason: EditPredictionRejectReason::Replaced,
-                was_shown: false,
-                model_version: None,
-                // 2 throttle waits (for 2nd and 3rd requests) elapsed
-                // between this request's start and response.
-                e2e_latency_ms: Some(2 * EditPredictionStore::THROTTLE_TIMEOUT.as_millis()),
-            }
-        ]
-    );
-}
-
-#[gpui::test]
-async fn test_cloud_timeout_backs_off_zeta_requests(cx: &mut TestAppContext) {
-    let (ep_store, mut requests) = init_test_with_fake_client(cx);
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        "/root",
-        json!({
-            "foo.md": "Hello!\nHow\nBye\n"
-        }),
-    )
-    .await;
-    let project = Project::test(fs, vec![path!("/root").as_ref()], cx).await;
-
-    let buffer = project
-        .update(cx, |project, cx| {
-            let path = project.find_project_path(path!("root/foo.md"), cx).unwrap();
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-    let snapshot = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let position = snapshot.anchor_before(language::Point::new(1, 3));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_project(&project, cx);
-        ep_store.register_buffer(&buffer, &project, cx);
-    });
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.refresh_prediction_from_buffer(
-            project.clone(),
-            buffer.clone(),
-            position,
-            Duration::ZERO,
-            EditPredictionRequestTrigger::Other,
-            cx,
-        );
-    });
-    let (_request, respond_tx) = requests.predict.next().await.unwrap();
-    respond_tx.send(request_timeout_response()).unwrap();
-    cx.run_until_parked();
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.refresh_prediction_from_buffer(
-            project.clone(),
-            buffer.clone(),
-            position,
-            Duration::ZERO,
-            EditPredictionRequestTrigger::Other,
-            cx,
-        );
-    });
-    cx.background_executor
-        .advance_clock(EditPredictionStore::THROTTLE_TIMEOUT);
-    cx.background_executor.run_until_parked();
-    cx.run_until_parked();
-    assert_no_predict_request_ready(&mut requests.predict);
-
-    cx.background_executor
-        .advance_clock(REQUEST_TIMEOUT_BACKOFF);
-    cx.background_executor.run_until_parked();
-    cx.run_until_parked();
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.refresh_prediction_from_buffer(
-            project.clone(),
-            buffer.clone(),
-            position,
-            Duration::ZERO,
-            EditPredictionRequestTrigger::Other,
-            cx,
-        );
-    });
-    let (_request, respond_tx) = requests.predict.next().await.unwrap();
-    respond_tx.send(empty_response()).unwrap();
-    cx.run_until_parked();
-}
-
-#[gpui::test]
-async fn test_zed_cloud_predictions_skip_organizations_without_subscriptions(
-    cx: &mut TestAppContext,
-) {
-    let (ep_store, mut requests) = init_test_with_fake_client(cx);
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree("/root", json!({ "foo.md": "Hello!\nHow\nBye\n" }))
-        .await;
-    let project = Project::test(fs, vec![path!("/root").as_ref()], cx).await;
-    let buffer = project
-        .update(cx, |project, cx| {
-            let path = project.find_project_path(path!("root/foo.md"), cx).unwrap();
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-    let position = buffer
-        .read_with(cx, |buffer, _cx| buffer.snapshot())
-        .anchor_before(language::Point::new(1, 3));
-    let request_prediction = |ep_store: &Entity<EditPredictionStore>, cx: &mut TestAppContext| {
-        ep_store.update(cx, |ep_store, cx| {
-            ep_store.request_prediction(
-                &project,
-                &buffer,
-                position,
-                PredictEditsRequestTrigger::Other,
-                cx,
-            )
-        })
-    };
-
-    let organization = |id: &str| Organization {
-        id: OrganizationId(id.into()),
-        name: id.into(),
-        is_personal: false,
-        ui_permissions: Default::default(),
-    };
-    let mut authenticated_user = make_get_authenticated_user_response(1, "user".into());
-    authenticated_user.organizations = vec![organization("unsubscribed"), organization("paid")];
-    authenticated_user.plans_by_organization.insert(
-        OrganizationId("paid".into()),
-        KnownOrUnknown::Known(Plan::ZedBusiness),
-    );
-    let authenticated_user = serde_json::to_string(&authenticated_user).unwrap();
-    let local_completion_requests = Arc::new(Mutex::new(0));
-    let client = ep_store.read_with(cx, |ep_store, _cx| ep_store.client.clone());
-    client.http_client().as_fake().replace_handler({
-        let local_completion_requests = local_completion_requests.clone();
-        move |old_handler, request| {
-            let authenticated_user = authenticated_user.clone();
-            let local_completion_requests = local_completion_requests.clone();
-            async move {
-                let body = match request.uri().path() {
-                    "/client/users/me" => authenticated_user,
-                    "/v1/completions" => {
-                        *local_completion_requests.lock() += 1;
-                        serde_json::to_string(&RawCompletionResponse {
-                            id: "local".into(),
-                            object: "text_completion".into(),
-                            created: 0,
-                            model: "local".into(),
-                            choices: vec![RawCompletionChoice {
-                                text: String::new(),
-                                finish_reason: Some("stop".into()),
-                            }],
-                            usage: RawCompletionUsage {
-                                prompt_tokens: 0,
-                                completion_tokens: 0,
-                                total_tokens: 0,
-                            },
-                        })
-                        .unwrap()
-                    }
-                    _ => return old_handler(request).await,
-                };
-                Ok(Response::builder().body(body.into()).unwrap())
-            }
-        }
-    });
-    client.override_authenticate(|_| {
-        Task::ready(Ok(Credentials {
-            user_id: 1,
-            access_token: "test".into(),
-        }))
-    });
-    client.sign_in(false, &cx.to_async()).await.unwrap();
-    cx.run_until_parked();
-
-    let blocked_request = request_prediction(&ep_store, cx);
-    cx.run_until_parked();
-    assert_no_predict_request_ready(&mut requests.predict);
-    assert!(matches!(blocked_request.now_or_never(), Some(Ok(None))));
-
-    let set_provider = |provider, cx: &mut TestAppContext| {
-        cx.update_global::<SettingsStore, _>(|settings_store, cx| {
-            settings_store.update_user_settings(cx, |settings| {
-                let edit_predictions = settings
-                    .project
-                    .all_languages
-                    .edit_predictions
-                    .get_or_insert_default();
-                edit_predictions.provider = Some(provider);
-                edit_predictions.open_ai_compatible_api =
-                    Some(settings::CustomEditPredictionProviderSettingsContent {
-                        api_url: Some("http://localhost:8080/v1/completions".into()),
-                        model: Some("local".into()),
-                        prompt_format: Some(settings::EditPredictionPromptFormatContent::Zeta2),
-                        max_output_tokens: Some(64),
-                        prediction_debounce: None,
-                    });
-            });
-        });
-    };
-    cx.update(|cx| cx.set_http_client(client.http_client()));
-    set_provider(settings::EditPredictionProvider::OpenAiCompatibleApi, cx);
-    request_prediction(&ep_store, cx).await.unwrap();
-    assert_eq!(*local_completion_requests.lock(), 1);
-    set_provider(settings::EditPredictionProvider::Zed, cx);
-
-    let user_store = ep_store.read_with(cx, |ep_store, _cx| ep_store.user_store.clone());
-    user_store
-        .update(cx, |user_store, cx| {
-            user_store.set_current_organization(Arc::new(organization("paid")), cx)
-        })
-        .await
-        .unwrap();
-    let paid_request = request_prediction(&ep_store, cx);
-    let (_, paid_response) = requests.predict.next().await.unwrap();
-    paid_response.send(empty_response()).unwrap();
-    paid_request.await.unwrap();
 }
 
 #[gpui::test]
@@ -2323,137 +1898,6 @@ async fn test_same_frame_duplicate_requests_deduplicated(cx: &mut TestAppContext
 
     // No second request should be pending.
     assert_no_predict_request_ready(&mut requests.predict);
-}
-
-#[gpui::test]
-async fn test_rejections_flushing(cx: &mut TestAppContext) {
-    let (ep_store, mut requests) = init_test_with_fake_client(cx);
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.reject_prediction(
-            EditPredictionId("test-1".into()),
-            EditPredictionRejectReason::Discarded,
-            false,
-            None,
-            None,
-            cx,
-        );
-        ep_store.reject_prediction(
-            EditPredictionId("test-2".into()),
-            EditPredictionRejectReason::Canceled,
-            true,
-            None,
-            None,
-            cx,
-        );
-    });
-
-    cx.executor().advance_clock(REJECT_REQUEST_DEBOUNCE);
-    cx.run_until_parked();
-
-    let (reject_request, respond_tx) = requests.reject.next().await.unwrap();
-    respond_tx.send(()).unwrap();
-
-    // batched
-    assert_eq!(reject_request.rejections.len(), 2);
-    assert_eq!(
-        reject_request.rejections[0],
-        EditPredictionRejection {
-            request_id: "test-1".to_string(),
-            reason: EditPredictionRejectReason::Discarded,
-            was_shown: false,
-            model_version: None,
-            e2e_latency_ms: None
-        }
-    );
-    assert_eq!(
-        reject_request.rejections[1],
-        EditPredictionRejection {
-            request_id: "test-2".to_string(),
-            reason: EditPredictionRejectReason::Canceled,
-            was_shown: true,
-            model_version: None,
-            e2e_latency_ms: None
-        }
-    );
-
-    // Reaching batch size limit sends without debounce
-    ep_store.update(cx, |ep_store, cx| {
-        for i in 0..70 {
-            ep_store.reject_prediction(
-                EditPredictionId(format!("batch-{}", i).into()),
-                EditPredictionRejectReason::Discarded,
-                false,
-                None,
-                None,
-                cx,
-            );
-        }
-    });
-
-    // First MAX/2 items are sent immediately
-    cx.run_until_parked();
-    let (reject_request, respond_tx) = requests.reject.next().await.unwrap();
-    respond_tx.send(()).unwrap();
-
-    assert_eq!(reject_request.rejections.len(), 50);
-    assert_eq!(reject_request.rejections[0].request_id, "batch-0");
-    assert_eq!(reject_request.rejections[49].request_id, "batch-49");
-
-    // Remaining items are debounced with the next batch
-    cx.executor().advance_clock(Duration::from_secs(15));
-    cx.run_until_parked();
-
-    let (reject_request, respond_tx) = requests.reject.next().await.unwrap();
-    respond_tx.send(()).unwrap();
-
-    assert_eq!(reject_request.rejections.len(), 20);
-    assert_eq!(reject_request.rejections[0].request_id, "batch-50");
-    assert_eq!(reject_request.rejections[19].request_id, "batch-69");
-
-    // Request failure
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.reject_prediction(
-            EditPredictionId("retry-1".into()),
-            EditPredictionRejectReason::Discarded,
-            false,
-            None,
-            None,
-            cx,
-        );
-    });
-
-    cx.executor().advance_clock(REJECT_REQUEST_DEBOUNCE);
-    cx.run_until_parked();
-
-    let (reject_request, _respond_tx) = requests.reject.next().await.unwrap();
-    assert_eq!(reject_request.rejections.len(), 1);
-    assert_eq!(reject_request.rejections[0].request_id, "retry-1");
-    // Simulate failure
-    drop(_respond_tx);
-
-    // Add another rejection
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.reject_prediction(
-            EditPredictionId("retry-2".into()),
-            EditPredictionRejectReason::Discarded,
-            false,
-            None,
-            None,
-            cx,
-        );
-    });
-
-    cx.executor().advance_clock(REJECT_REQUEST_DEBOUNCE);
-    cx.run_until_parked();
-
-    // Retry should include both the failed item and the new one
-    let (reject_request, respond_tx) = requests.reject.next().await.unwrap();
-    respond_tx.send(()).unwrap();
-
-    assert_eq!(reject_request.rejections.len(), 2);
-    assert_eq!(reject_request.rejections[0].request_id, "retry-1");
-    assert_eq!(reject_request.rejections[1].request_id, "retry-2");
 }
 
 #[gpui::test]
@@ -2743,47 +2187,46 @@ fn test_active_buffer_diagnostics_collection_limits(cx: &mut TestAppContext) {
     assert!(active_buffer_diagnostics[0].snippet.len() < text.len());
 }
 
-// Generate a model response that would apply the given diff to the active file.
-fn model_response(request: &PredictEditsV3Request, diff_to_apply: &str) -> PredictEditsV3Response {
-    let editable_range =
-        zeta_prompt::excerpt_range_for_format(Default::default(), &request.input.excerpt_ranges).1;
-    let excerpt = request.input.cursor_excerpt[editable_range.clone()].to_string();
-    let new_excerpt = apply_diff_to_string(diff_to_apply, &excerpt).unwrap();
+// Generate a model response that would apply the given diff to the editable region of the
+// request's prompt, as a Zeta2 model behind an OpenAI-compatible server would.
+fn model_response(request: &RawCompletionRequest, diff_to_apply: &str) -> RawCompletionResponse {
+    let editable_region = editable_region_from_prompt(&request.prompt);
+    let new_editable_region = apply_diff_to_string(diff_to_apply, &editable_region).unwrap();
+    completion_response(new_editable_region)
+}
 
-    PredictEditsV3Response {
-        request_id: Uuid::new_v4().to_string(),
-        editable_range,
-        output: new_excerpt,
-        cursor_offset: None,
-        model_version: None,
+fn completion_response(text: String) -> RawCompletionResponse {
+    RawCompletionResponse {
+        id: Uuid::new_v4().to_string(),
+        object: "text_completion".to_string(),
+        created: 0,
+        model: TEST_ZETA_MODEL.to_string(),
+        choices: vec![RawCompletionChoice {
+            text,
+            finish_reason: Some("stop".to_string()),
+        }],
+        usage: RawCompletionUsage {
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+        },
     }
 }
 
-fn empty_response() -> PredictEditsV3Response {
-    PredictEditsV3Response {
-        request_id: Uuid::new_v4().to_string(),
-        editable_range: 0..0,
-        output: String::new(),
-        cursor_offset: None,
-        model_version: None,
-    }
+fn editable_region_from_prompt(prompt: &str) -> String {
+    let start = prompt
+        .rfind(seed_coder::START_MARKER)
+        .expect("Zeta2 prompts mark the editable region")
+        + seed_coder::START_MARKER.len();
+    let end = start
+        + prompt[start..]
+            .find(seed_coder::SEPARATOR)
+            .expect("Zeta2 prompts close the editable region");
+    prompt[start..end].replace(CURSOR_MARKER, "")
 }
 
-const REQUEST_TIMEOUT_RESPONSE_ID: &str = "__request_timeout__";
-
-fn request_timeout_response() -> PredictEditsV3Response {
-    PredictEditsV3Response {
-        request_id: REQUEST_TIMEOUT_RESPONSE_ID.to_string(),
-        editable_range: 0..0,
-        output: String::new(),
-        cursor_offset: None,
-        model_version: None,
-    }
-}
-
-fn prompt_from_request(request: &PredictEditsV3Request) -> String {
-    zeta_prompt::format_zeta_prompt(&request.input, zeta_prompt::ZetaFormat::default())
-        .expect("default zeta prompt formatting should succeed in edit prediction tests")
+fn prompt_from_request(request: &RawCompletionRequest) -> String {
+    request.prompt.clone()
 }
 
 fn assert_no_predict_request_ready<Request, Response>(
@@ -2794,254 +2237,84 @@ fn assert_no_predict_request_ready<Request, Response>(
     }
 }
 
+const TEST_COMPLETIONS_URL: &str = "http://localhost:8080/v1/completions";
+const TEST_ZETA_MODEL: &str = "zeta2";
+
+fn set_open_ai_compatible_provider(
+    model: &str,
+    prompt_format: settings::EditPredictionPromptFormatContent,
+    cx: &mut App,
+) {
+    SettingsStore::update_global(cx, |store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.project.all_languages.edit_predictions =
+                Some(settings::EditPredictionSettingsContent {
+                    provider: Some(settings::EditPredictionProvider::OpenAiCompatibleApi),
+                    open_ai_compatible_api: Some(
+                        settings::CustomEditPredictionProviderSettingsContent {
+                            api_url: Some(TEST_COMPLETIONS_URL.to_string()),
+                            model: Some(model.to_string()),
+                            prompt_format: Some(prompt_format),
+                            max_output_tokens: Some(64),
+                            prediction_debounce: None,
+                        },
+                    ),
+                    ..Default::default()
+                });
+        });
+    });
+}
+
 struct RequestChannels {
-    predict: mpsc::UnboundedReceiver<(
-        PredictEditsV3Request,
-        oneshot::Sender<PredictEditsV3Response>,
-    )>,
-    predict_v4: mpsc::UnboundedReceiver<(
-        PredictEditsV4Request,
-        oneshot::Sender<PredictEditsV4Response>,
-    )>,
-    reject: mpsc::UnboundedReceiver<(RejectEditPredictionsBody, oneshot::Sender<()>)>,
-    settled: mpsc::UnboundedReceiver<SettledEditPrediction>,
+    predict:
+        mpsc::UnboundedReceiver<(RawCompletionRequest, oneshot::Sender<RawCompletionResponse>)>,
 }
 
 fn init_test_with_fake_client(
     cx: &mut TestAppContext,
 ) -> (Entity<EditPredictionStore>, RequestChannels) {
-    let result = cx.update(move |cx| {
+    cx.update(move |cx| {
         cx.set_global(AppDatabase::test_new());
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
-        disable_jumps_feature_flag(cx);
         zlog::init_test();
+        set_open_ai_compatible_provider(
+            TEST_ZETA_MODEL,
+            settings::EditPredictionPromptFormatContent::Zeta2,
+            cx,
+        );
 
         let (predict_req_tx, predict_req_rx) = mpsc::unbounded();
-        let (predict_v4_req_tx, predict_v4_req_rx) = mpsc::unbounded();
-        let (reject_req_tx, reject_req_rx) = mpsc::unbounded();
-        let (settled_req_tx, settled_req_rx) = mpsc::unbounded();
+        let http_client = FakeHttpClient::create(move |req| {
+            let uri = req.uri().path().to_string();
+            let mut body = req.into_body();
+            let predict_req_tx = predict_req_tx.clone();
+            async move {
+                assert_eq!(uri, "/v1/completions", "unexpected request path");
+                let mut buf = Vec::new();
+                body.read_to_end(&mut buf).await.ok();
+                let request = serde_json::from_slice(&buf).unwrap();
 
-        let http_client = FakeHttpClient::create({
-            move |req| {
-                let uri = req.uri().path().to_string();
-                let content_encoding = req
-                    .headers()
-                    .get("Content-Encoding")
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned);
-                let mut body = req.into_body();
-                let predict_req_tx = predict_req_tx.clone();
-                let predict_v4_req_tx = predict_v4_req_tx.clone();
-                let reject_req_tx = reject_req_tx.clone();
-                let settled_req_tx = settled_req_tx.clone();
-                async move {
-                    let resp = match uri.as_str() {
-                        "/client/llm_tokens" => serde_json::to_string(&json!({
-                            "token": "test"
-                        }))
-                        .unwrap(),
-                        "/predict_edits/v3" => {
-                            let mut buf = Vec::new();
-                            body.read_to_end(&mut buf).await.ok();
-                            let decompressed = zstd::decode_all(&buf[..]).unwrap();
-                            let req = serde_json::from_slice(&decompressed).unwrap();
-
-                            let (res_tx, res_rx) = oneshot::channel::<PredictEditsV3Response>();
-                            predict_req_tx.unbounded_send((req, res_tx)).unwrap();
-                            let response = res_rx.await?;
-                            if response.request_id == REQUEST_TIMEOUT_RESPONSE_ID {
-                                return Ok(Response::builder()
-                                    .status(http_client::http::StatusCode::REQUEST_TIMEOUT)
-                                    .body(
-                                        http_client::http::StatusCode::REQUEST_TIMEOUT
-                                            .as_str()
-                                            .into(),
-                                    )
-                                    .unwrap());
-                            }
-                            serde_json::to_string(&response).unwrap()
-                        }
-                        "/predict_edits/v4" => {
-                            let mut buf = Vec::new();
-                            body.read_to_end(&mut buf).await.ok();
-                            let decompressed = zstd::decode_all(&buf[..]).unwrap();
-                            let req = serde_json::from_slice(&decompressed).unwrap();
-
-                            let (res_tx, res_rx) = oneshot::channel::<PredictEditsV4Response>();
-                            predict_v4_req_tx.unbounded_send((req, res_tx)).unwrap();
-                            let response = res_rx.await?;
-                            if response.request_id == REQUEST_TIMEOUT_RESPONSE_ID {
-                                return Ok(Response::builder()
-                                    .status(http_client::http::StatusCode::REQUEST_TIMEOUT)
-                                    .body(
-                                        http_client::http::StatusCode::REQUEST_TIMEOUT
-                                            .as_str()
-                                            .into(),
-                                    )
-                                    .unwrap());
-                            }
-                            serde_json::to_string(&response).unwrap()
-                        }
-                        "/predict_edits/reject" => {
-                            let mut buf = Vec::new();
-                            body.read_to_end(&mut buf).await.ok();
-                            let req = serde_json::from_slice(&buf).unwrap();
-
-                            let (res_tx, res_rx) = oneshot::channel();
-                            reject_req_tx.unbounded_send((req, res_tx)).unwrap();
-                            serde_json::to_string(&res_rx.await?).unwrap()
-                        }
-                        "/predict_edits/settled" => {
-                            let mut buf = Vec::new();
-                            body.read_to_end(&mut buf).await.ok();
-                            let body = if content_encoding.as_deref() == Some("zstd") {
-                                zstd::decode_all(&buf[..]).unwrap()
-                            } else {
-                                buf
-                            };
-                            let req: SubmitEditPredictionSettledBatchBody =
-                                serde_json::from_slice(&body).unwrap();
-                            for prediction in req.predictions {
-                                settled_req_tx.unbounded_send(prediction).unwrap();
-                            }
-                            serde_json::to_string(&SubmitEditPredictionSettledResponse {}).unwrap()
-                        }
-                        _ => {
-                            panic!("Unexpected path: {}", uri)
-                        }
-                    };
-
-                    Ok(Response::builder().body(resp.into()).unwrap())
-                }
+                let (response_tx, response_rx) = oneshot::channel::<RawCompletionResponse>();
+                predict_req_tx
+                    .unbounded_send((request, response_tx))
+                    .unwrap();
+                let response = response_rx.await?;
+                Ok(Response::builder()
+                    .body(serde_json::to_string(&response).unwrap().into())
+                    .unwrap())
             }
         });
+        cx.set_http_client(http_client);
 
-        let client = client::Client::new(Arc::new(FakeSystemClock::new()), http_client, cx);
-        client.cloud_client().set_credentials(1, "test".into());
-
-        let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
-        language_model::init(cx);
-        RefreshLlmTokenListener::register(client.clone(), user_store.clone(), cx);
-        let ep_store = EditPredictionStore::global(&client, &user_store, cx);
-
+        let ep_store = EditPredictionStore::global(cx);
         (
             ep_store,
-            user_store,
             RequestChannels {
                 predict: predict_req_rx,
-                predict_v4: predict_v4_req_rx,
-                reject: reject_req_rx,
-                settled: settled_req_rx,
             },
         )
-    });
-
-    let (ep_store, user_store, channels) = result;
-    set_test_organization(&user_store, cx);
-    (ep_store, channels)
-}
-
-/// Configures a current organization on the given `UserStore` for tests.
-///
-/// The test client starts out signed out, which causes `UserStore` to clear the
-/// current organization once that initial status is processed. This waits for
-/// that to happen before configuring the organization, so it isn't subsequently
-/// wiped out.
-fn set_test_organization(user_store: &Entity<UserStore>, cx: &mut TestAppContext) {
-    cx.run_until_parked();
-    cx.update(|cx| {
-        user_store.update(cx, |store, cx| {
-            store.set_current_organization_configuration_for_test(
-                Arc::new(Organization {
-                    id: OrganizationId("org_1".into()),
-                    name: "Organization 1".into(),
-                    is_personal: false,
-                    ui_permissions: Default::default(),
-                }),
-                OrganizationConfiguration {
-                    is_zed_model_provider_enabled: true,
-                    is_agent_thread_feedback_enabled: true,
-                    is_collaboration_enabled: true,
-                    edit_prediction: OrganizationEditPredictionConfiguration {
-                        is_enabled: true,
-                        is_feedback_enabled: true,
-                    },
-                },
-                cx,
-            )
-        });
-    });
-}
-
-#[gpui::test]
-async fn test_free_plan_edit_predictions_ended_for_zed_provider(cx: &mut TestAppContext) {
-    let (ep_store, _requests) = init_test_with_fake_client(cx);
-    let user_store = ep_store.read_with(cx, |ep_store, _| ep_store.user_store.clone());
-
-    let set_plan_and_usage = |plan, amount, cx: &mut TestAppContext| {
-        user_store.update(cx, |user_store, cx| {
-            user_store.set_current_organization_plan_for_test(plan, cx);
-            user_store.update_edit_prediction_usage(
-                EditPredictionUsage(client::RequestUsage {
-                    limit: UsageLimit::Limited(0),
-                    amount,
-                }),
-                cx,
-            );
-            cx.emit(client::user::Event::PrivateUserInfoUpdated);
-        });
-        cx.run_until_parked();
-    };
-    let set_provider = |provider: Option<EditPredictionProvider>, cx: &mut TestAppContext| {
-        cx.update(|cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings
-                        .project
-                        .all_languages
-                        .edit_predictions
-                        .get_or_insert_default()
-                        .provider = provider;
-                });
-            });
-        });
-    };
-    let excluded_from_plan = |cx: &mut TestAppContext| {
-        cx.read(|cx| zed_edit_predictions_excluded_from_plan(user_store.read(cx), cx))
-    };
-    let off_for_plan = |cx: &mut TestAppContext| {
-        cx.read(|cx| zed_edit_predictions_off_for_plan(user_store.read(cx), cx))
-    };
-    let notice_shown =
-        |cx: &mut TestAppContext| cx.read(|cx| FreePlanEditPredictionsEndedNotice::dismissed(cx));
-
-    set_provider(None, cx);
-    set_plan_and_usage(Plan::ZedPro, 250, cx);
-    assert!(!excluded_from_plan(cx));
-    assert!(!off_for_plan(cx));
-    assert!(!notice_shown(cx));
-
-    // Local Zeta models don't go through Zed's servers.
-    set_provider(Some(EditPredictionProvider::OpenAiCompatibleApi), cx);
-    set_plan_and_usage(Plan::ZedFree, 250, cx);
-    assert!(!excluded_from_plan(cx));
-    assert!(!notice_shown(cx));
-
-    // Free users who never accepted a prediction this period don't need to be told.
-    set_provider(None, cx);
-    set_plan_and_usage(Plan::ZedFree, 0, cx);
-    assert!(excluded_from_plan(cx));
-    assert!(off_for_plan(cx));
-    assert!(!notice_shown(cx));
-
-    // Explicitly choosing Zed keeps it on, so the status bar can explain why it isn't working.
-    set_provider(Some(EditPredictionProvider::Zed), cx);
-    assert!(excluded_from_plan(cx));
-    assert!(!off_for_plan(cx));
-
-    set_plan_and_usage(Plan::ZedFree, 250, cx);
-    assert!(notice_shown(cx));
+    })
 }
 
 #[gpui::test]
@@ -3232,64 +2505,6 @@ async fn test_edit_prediction_end_of_buffer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_edit_prediction_v4_end_of_buffer(cx: &mut TestAppContext) {
-    init_test(cx);
-
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        "/project",
-        json!({
-            "file.txt": "lorem\n"
-        }),
-    )
-    .await;
-    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
-    let buffer = project
-        .update(cx, |project, cx| {
-            let path = project
-                .find_project_path(path!("/project/file.txt"), cx)
-                .unwrap();
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-    let (ep_store, response) = make_test_ep_store(&project, cx).await;
-    *response.lock() = "lorem\nipsum\n".to_string();
-
-    let position = buffer.read_with(cx, |buffer, _| buffer.anchor_before(Point::new(1, 0)));
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_project(&project, cx);
-        ep_store.register_buffer(&buffer, &project, cx);
-        ep_store.refresh_prediction_from_buffer(
-            project.clone(),
-            buffer.clone(),
-            position,
-            Duration::ZERO,
-            EditPredictionRequestTrigger::Other,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-
-    let edits = ep_store.update(cx, |ep_store, cx| {
-        let prediction = ep_store
-            .prediction_at(&buffer, None, &project, cx)
-            .expect("should have prediction");
-        let prediction = match prediction {
-            BufferEditPrediction::Local { prediction }
-            | BufferEditPrediction::Jump { prediction } => prediction,
-        };
-        assert!(prediction.editable_range.is_some());
-        prediction.edits.iter().cloned().collect::<Vec<_>>()
-    });
-    buffer.update(cx, |buffer, cx| buffer.edit(edits, None, cx));
-
-    buffer.read_with(cx, |buffer, _| {
-        assert_eq!(buffer.text(), "lorem\nipsum\n");
-    });
-}
-
-#[gpui::test]
 async fn test_edit_prediction_no_spurious_trailing_newline(cx: &mut TestAppContext) {
     // Test that zeta2's newline normalization logic doesn't insert spurious newlines.
     // When the buffer ends without a trailing newline, but the model returns output
@@ -3336,15 +2551,10 @@ async fn test_edit_prediction_no_spurious_trailing_newline(cx: &mut TestAppConte
 
     // Model returns output WITH a trailing newline, even though the buffer doesn't have one.
     // Zeta2 should normalize both sides before diffing, so no spurious newline is inserted.
-    let excerpt_length = request.input.cursor_excerpt.len();
-    let response = PredictEditsV3Response {
-        request_id: Uuid::new_v4().to_string(),
-        output: "hello world\n".to_string(),
-        editable_range: 0..excerpt_length,
-        model_version: None,
-        cursor_offset: None,
-    };
-    respond_tx.send(response).unwrap();
+    assert_eq!(editable_region_from_prompt(&request.prompt), "hello\n");
+    respond_tx
+        .send(completion_response("hello world\n".to_string()))
+        .unwrap();
 
     cx.run_until_parked();
 
@@ -3366,7 +2576,7 @@ async fn test_edit_prediction_no_spurious_trailing_newline(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn test_v3_prediction_strips_cursor_marker_from_edit_text(cx: &mut TestAppContext) {
+async fn test_prediction_strips_cursor_marker_from_edit_text(cx: &mut TestAppContext) {
     let (ep_store, mut requests) = init_test_with_fake_client(cx);
     let fs = FakeFs::new(cx.executor());
 
@@ -3404,15 +2614,9 @@ async fn test_v3_prediction_strips_cursor_marker_from_edit_text(cx: &mut TestApp
     });
 
     let (request, respond_tx) = requests.predict.next().await.unwrap();
-    let excerpt_length = request.input.cursor_excerpt.len();
+    assert_eq!(editable_region_from_prompt(&request.prompt), "hello\n");
     respond_tx
-        .send(PredictEditsV3Response {
-            request_id: Uuid::new_v4().to_string(),
-            output: "hello world".to_string(),
-            editable_range: 0..excerpt_length,
-            model_version: None,
-            cursor_offset: Some(5),
-        })
+        .send(completion_response(format!("hello{CURSOR_MARKER} world")))
         .unwrap();
 
     cx.run_until_parked();
@@ -3437,26 +2641,6 @@ fn init_test(cx: &mut TestAppContext) {
         cx.set_global(AppDatabase::test_new());
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
-        disable_jumps_feature_flag(cx);
-    });
-}
-
-fn disable_jumps_feature_flag(cx: &mut App) {
-    SettingsStore::update_global(cx, |store, _| {
-        store.register_setting::<FeatureFlagsSettings>();
-    });
-    set_jumps_feature_flag_override(cx, "off");
-    cx.update_flags(false, vec![]);
-}
-
-fn set_jumps_feature_flag_override(cx: &mut App, value: &str) {
-    SettingsStore::update_global(cx, |store, cx| {
-        store.update_user_settings(cx, |content| {
-            content.feature_flags.get_or_insert_default().insert(
-                EditPredictionJumpsFeatureFlag::NAME.to_string(),
-                value.to_string(),
-            );
-        });
     });
 }
 
@@ -3508,150 +2692,50 @@ async fn make_test_ep_store(
     project: &Entity<Project>,
     cx: &mut TestAppContext,
 ) -> (Entity<EditPredictionStore>, Arc<Mutex<String>>) {
-    let default_response = "hello world\n".to_string();
-    let completion_response: Arc<Mutex<String>> = Arc::new(Mutex::new(default_response));
-    let http_client = FakeHttpClient::create({
-        let completion_response = completion_response.clone();
-        let mut next_request_id = 0;
-        move |req| {
-            let completion_response = completion_response.clone();
-            let method = req.method().clone();
-            let uri = req.uri().path().to_string();
-            let mut body = req.into_body();
-            async move {
-                match (method, uri.as_str()) {
-                    (Method::POST, "/client/llm_tokens") => Ok(http_client::Response::builder()
-                        .status(200)
-                        .body(
-                            serde_json::to_string(&CreateLlmTokenResponse {
-                                token: LlmToken("the-llm-token".to_string()),
-                            })
-                            .unwrap()
-                            .into(),
-                        )
-                        .unwrap()),
-                    (Method::POST, "/predict_edits/v3") => {
-                        let mut buf = Vec::new();
-                        body.read_to_end(&mut buf).await.ok();
-                        let decompressed = zstd::decode_all(&buf[..]).unwrap();
-                        let req: PredictEditsV3Request =
-                            serde_json::from_slice(&decompressed).unwrap();
-
-                        next_request_id += 1;
-                        Ok(http_client::Response::builder()
-                            .status(200)
-                            .body(
-                                serde_json::to_string(&PredictEditsV3Response {
-                                    request_id: format!("request-{next_request_id}"),
-                                    editable_range: 0..req.input.cursor_excerpt.len(),
-                                    output: completion_response.lock().clone(),
-                                    model_version: None,
-                                    cursor_offset: None,
-                                })
-                                .unwrap()
-                                .into(),
-                            )
-                            .unwrap())
-                    }
-                    (Method::POST, "/predict_edits/v4") => {
-                        let mut buf = Vec::new();
-                        body.read_to_end(&mut buf).await.ok();
-                        let decompressed = zstd::decode_all(&buf[..]).unwrap();
-                        let req: PredictEditsV4Request =
-                            serde_json::from_slice(&decompressed).unwrap();
-
-                        next_request_id += 1;
-                        let output = completion_response.lock().clone();
-                        let file = req
-                            .input
-                            .editable_context
-                            .iter()
-                            .find(|file| file.path == req.input.cursor_path)
-                            .or_else(|| req.input.editable_context.first())
-                            .expect("V4 requests should include editable context");
-                        let excerpt = file
-                            .excerpts
-                            .first()
-                            .expect("V4 editable context should include an excerpt");
-                        let diff = unified_diff_with_offsets(
-                            &excerpt.text,
-                            &output,
-                            excerpt.row_range.start,
-                            excerpt.row_range.start,
-                        );
-                        let path = file.path.to_string_lossy();
-                        let response = PredictEditsV4Response {
-                            request_id: format!("request-{next_request_id}"),
-                            patch: format!("--- a/{path}\n+++ b/{path}\n{diff}"),
-                            model_version: None,
-                        };
-                        Ok(http_client::Response::builder()
-                            .status(200)
-                            .body(serde_json::to_string(&response).unwrap().into())
-                            .unwrap())
-                    }
-                    _ => Ok(http_client::Response::builder()
-                        .status(404)
-                        .body("Not Found".to_string().into())
-                        .unwrap()),
-                }
-            }
-        }
-    });
-
-    let client = cx.update(|cx| Client::new(Arc::new(FakeSystemClock::new()), http_client, cx));
-    let user_store = cx.update(|cx| cx.new(|cx| client::UserStore::new(client.clone(), cx)));
-    cx.update(|cx| {
-        RefreshLlmTokenListener::register(client.clone(), user_store.clone(), cx);
-    });
-    let _server = FakeServer::for_client(42, &client, cx).await;
-
-    let project_user_store = cx.update(|cx| project.read(cx).user_store());
-    set_test_organization(&project_user_store, cx);
-
-    let ep_store = cx.new(|cx| {
-        let mut ep_store = EditPredictionStore::new(client, project.read(cx).user_store(), cx);
-        ep_store.set_edit_prediction_model(EditPredictionModel::Zeta);
+    let (ep_store, completion_response, _requests) = make_completion_server_ep_store(
+        TEST_ZETA_MODEL,
+        settings::EditPredictionPromptFormatContent::Zeta2,
+        EditPredictionModel::Zeta,
+        cx,
+    );
+    *completion_response.lock() = "hello world\n".to_string();
+    ep_store.update(cx, |ep_store, cx| {
         ep_store.get_or_init_project(project, cx);
-        ep_store
     });
-
     (ep_store, completion_response)
 }
 
 async fn make_sweep_prompt_test_ep_store(
-    project: &Entity<Project>,
+    _project: &Entity<Project>,
     cx: &mut TestAppContext,
 ) -> (
     Entity<EditPredictionStore>,
     Arc<Mutex<String>>,
     Arc<Mutex<Vec<RawCompletionRequest>>>,
 ) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store: &mut SettingsStore, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.project.all_languages.edit_predictions =
-                    Some(settings::EditPredictionSettingsContent {
-                        provider: Some(settings::EditPredictionProvider::OpenAiCompatibleApi),
-                        open_ai_compatible_api: Some(
-                            settings::CustomEditPredictionProviderSettingsContent {
-                                api_url: Some("http://localhost:8080/v1/completions".to_string()),
-                                model: Some("sweep-next-edit-1.5b".to_string()),
-                                prompt_format: Some(
-                                    settings::EditPredictionPromptFormatContent::Sweep,
-                                ),
-                                max_output_tokens: Some(64),
-                                prediction_debounce: None,
-                            },
-                        ),
-                        ..Default::default()
-                    });
-            });
-        });
-    });
+    make_completion_server_ep_store(
+        "sweep-next-edit-1.5b",
+        settings::EditPredictionPromptFormatContent::Sweep,
+        EditPredictionModel::SweepPrompt,
+        cx,
+    )
+}
 
-    let default_response = String::new();
-    let completion_response = Arc::new(Mutex::new(default_response));
+/// A store whose OpenAI-compatible server answers every completion request with the
+/// returned string, and records the requests.
+fn make_completion_server_ep_store(
+    model: &'static str,
+    prompt_format: settings::EditPredictionPromptFormatContent,
+    edit_prediction_model: EditPredictionModel,
+    cx: &mut TestAppContext,
+) -> (
+    Entity<EditPredictionStore>,
+    Arc<Mutex<String>>,
+    Arc<Mutex<Vec<RawCompletionRequest>>>,
+) {
+    cx.update(|cx| set_open_ai_compatible_provider(model, prompt_format, cx));
+
+    let completion_response = Arc::new(Mutex::new(String::new()));
     let requests = Arc::new(Mutex::new(Vec::new()));
     let http_client = FakeHttpClient::create({
         let completion_response = completion_response.clone();
@@ -3679,7 +2763,7 @@ async fn make_sweep_prompt_test_ep_store(
                             id: format!("request-{next_request_id}"),
                             object: "text_completion".to_string(),
                             created: 0,
-                            model: "sweep-next-edit-1.5b".to_string(),
+                            model: model.to_string(),
                             choices: vec![RawCompletionChoice {
                                 text: completion_response.lock().clone(),
                                 finish_reason: Some("stop".to_string()),
@@ -3706,19 +2790,12 @@ async fn make_sweep_prompt_test_ep_store(
     });
 
     cx.update(|cx| {
-        cx.set_http_client(http_client.clone());
+        cx.set_http_client(http_client);
     });
-    let client =
-        cx.update(|cx| Client::new(Arc::new(FakeSystemClock::new()), http_client.clone(), cx));
-    let user_store = cx.update(|cx| cx.new(|cx| client::UserStore::new(client.clone(), cx)));
-    cx.update(|cx| {
-        RefreshLlmTokenListener::register(client.clone(), user_store.clone(), cx);
-    });
-    let _server = FakeServer::for_client(42, &client, cx).await;
 
-    let ep_store = cx.new(|cx| {
-        let mut ep_store = EditPredictionStore::new(client, project.read(cx).user_store(), cx);
-        ep_store.set_edit_prediction_model(EditPredictionModel::SweepPrompt);
+    let ep_store = cx.new(|_| {
+        let mut ep_store = EditPredictionStore::new();
+        ep_store.set_edit_prediction_model(edit_prediction_model);
         ep_store
     });
 
@@ -3757,75 +2834,6 @@ fn from_completion_edits(
             )
         })
         .collect()
-}
-
-#[gpui::test]
-async fn test_unauthenticated_without_custom_url_blocks_prediction_impl(cx: &mut TestAppContext) {
-    init_test(cx);
-
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        "/project",
-        serde_json::json!({
-            "main.rs": "fn main() {\n    \n}\n"
-        }),
-    )
-    .await;
-
-    let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
-
-    let request_count = Arc::new(std::sync::atomic::AtomicUsize::default());
-    let http_client = FakeHttpClient::create({
-        let request_count = request_count.clone();
-        move |_req| {
-            request_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            async move {
-                Ok(gpui::http_client::Response::builder()
-                    .status(401)
-                    .body("Unauthorized".into())
-                    .unwrap())
-            }
-        }
-    });
-
-    let client =
-        cx.update(|cx| client::Client::new(Arc::new(FakeSystemClock::new()), http_client, cx));
-    let user_store = cx.update(|cx| cx.new(|cx| client::UserStore::new(client.clone(), cx)));
-    cx.update(|cx| {
-        RefreshLlmTokenListener::register(client.clone(), user_store.clone(), cx);
-    });
-
-    let ep_store = cx.new(|cx| EditPredictionStore::new(client, project.read(cx).user_store(), cx));
-
-    let buffer = project
-        .update(cx, |project, cx| {
-            let path = project
-                .find_project_path(path!("/project/main.rs"), cx)
-                .unwrap();
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-
-    let cursor = buffer.read_with(cx, |buffer, _| buffer.anchor_before(Point::new(1, 4)));
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_buffer(&buffer, &project, cx)
-    });
-    cx.background_executor.run_until_parked();
-
-    let completion_task = ep_store.update(cx, |ep_store, cx| {
-        ep_store.set_edit_prediction_model(EditPredictionModel::Zeta);
-        ep_store.request_prediction(
-            &project,
-            &buffer,
-            cursor,
-            PredictEditsRequestTrigger::Other,
-            cx,
-        )
-    });
-
-    assert!(completion_task.await.unwrap().is_none());
-    assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 #[gpui::test]
@@ -3927,192 +2935,6 @@ async fn test_sweep_prompt_request_prediction_returns_none_for_identical_rewrite
         requests[0].prompt.contains("<|file_sep|>updated/"),
         "expected Sweep-style rewrite prompt"
     );
-}
-
-#[gpui::test]
-async fn test_edit_prediction_settled(cx: &mut TestAppContext) {
-    let (ep_store, _requests) = init_test_with_fake_client(cx);
-    let fs = FakeFs::new(cx.executor());
-
-    // Buffer with two clearly separated regions:
-    //   Region A = lines 0-9   (offsets 0..50)
-    //   Region B = lines 20-29 (offsets 105..155)
-    // A big gap in between so edits in one region never overlap the other.
-    let mut content = String::new();
-    for i in 0..30 {
-        content.push_str(&format!("line {i:02}\n"));
-    }
-
-    fs.insert_tree(
-        "/root",
-        json!({
-            "foo.md": content.clone()
-        }),
-    )
-    .await;
-    let project = Project::test(fs, vec![path!("/root").as_ref()], cx).await;
-
-    let buffer = project
-        .update(cx, |project, cx| {
-            let path = project.find_project_path(path!("root/foo.md"), cx).unwrap();
-            project.open_buffer(path, cx)
-        })
-        .await
-        .unwrap();
-
-    type SettledEventRecord = (EditPredictionId, String);
-    let settled_events: Arc<Mutex<Vec<SettledEventRecord>>> = Arc::new(Mutex::new(Vec::new()));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.register_buffer(&buffer, &project, cx);
-
-        let settled_events = settled_events.clone();
-        ep_store.settled_event_callback = Some(Box::new(move |id, text| {
-            settled_events.lock().push((id, text));
-        }));
-    });
-
-    // --- Phase 1: edit in region A and enqueue prediction A ---
-
-    buffer.update(cx, |buffer, cx| {
-        // Edit at the start of line 0.
-        buffer.edit(vec![(0..0, "ADDED ")], None, cx);
-    });
-    cx.run_until_parked();
-
-    let snapshot_a = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let empty_edits: Arc<[(Range<Anchor>, Arc<str>)]> = Vec::new().into();
-    let edit_preview_a = buffer
-        .read_with(cx, |buffer, cx| {
-            buffer.preview_edits(empty_edits.clone(), cx)
-        })
-        .await;
-
-    // Region A: first 10 lines of the buffer.
-    let editable_region_a = 0..snapshot_a.point_to_offset(Point::new(10, 0));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.enqueue_settled_prediction(
-            EditPredictionId("prediction-a".into()),
-            &project,
-            &buffer,
-            &snapshot_a,
-            editable_region_a.clone(),
-            &edit_preview_a,
-            None,
-            Duration::from_secs(0),
-            cx,
-        );
-    });
-
-    // --- Phase 2: repeatedly edit in region A to keep it unsettled ---
-
-    // Let the worker process the channel message before we start advancing.
-    cx.run_until_parked();
-
-    for region_a_edit_offset in (5..).take(3) {
-        // Edit inside region A (not at the boundary) so `last_edit_at` is
-        // updated before the worker's next wake.
-        buffer.update(cx, |buffer, cx| {
-            buffer.edit(
-                vec![(region_a_edit_offset..region_a_edit_offset, "x")],
-                None,
-                cx,
-            );
-        });
-        cx.run_until_parked();
-
-        cx.executor()
-            .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE / 2);
-        cx.run_until_parked();
-        assert!(
-            settled_events.lock().is_empty(),
-            "no settled events should fire while region A is still being edited"
-        );
-    }
-
-    // Still nothing settled.
-    assert!(settled_events.lock().is_empty());
-
-    // --- Phase 3: edit in distinct region B, enqueue prediction B ---
-    // Advance a small amount so B's quiescence window starts later than A's,
-    // but not so much that A settles (A's last edit was at the start of
-    // iteration 3, and it needs a full Q to settle).
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE / 4);
-    cx.run_until_parked();
-    assert!(settled_events.lock().is_empty());
-
-    let snapshot_b = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let line_20_offset = snapshot_b.point_to_offset(Point::new(20, 0));
-
-    buffer.update(cx, |buffer, cx| {
-        buffer.edit(vec![(line_20_offset..line_20_offset, "NEW ")], None, cx);
-    });
-    cx.run_until_parked();
-
-    let snapshot_b2 = buffer.read_with(cx, |buffer, _cx| buffer.snapshot());
-    let edit_preview_b = buffer
-        .read_with(cx, |buffer, cx| buffer.preview_edits(empty_edits, cx))
-        .await;
-    let editable_region_b = line_20_offset..snapshot_b2.point_to_offset(Point::new(25, 0));
-
-    ep_store.update(cx, |ep_store, cx| {
-        ep_store.enqueue_settled_prediction(
-            EditPredictionId("prediction-b".into()),
-            &project,
-            &buffer,
-            &snapshot_b2,
-            editable_region_b.clone(),
-            &edit_preview_b,
-            None,
-            Duration::from_secs(0),
-            cx,
-        );
-    });
-
-    cx.run_until_parked();
-    assert!(
-        settled_events.lock().is_empty(),
-        "neither prediction should have settled yet"
-    );
-
-    // --- Phase 4: let enough time pass for region A to settle ---
-    // A's last edit was at T_a (during the last loop iteration). The worker is
-    // sleeping until T_a + Q. We advance just enough to reach that wake time
-    // (Q/4 since we already advanced Q/4 in phase 3 on top of the loop's
-    // 3*Q/2). At that point A has been quiet for Q and settles, but B was
-    // enqueued only Q/4 ago and stays pending.
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE / 4);
-    cx.run_until_parked();
-
-    {
-        let events = settled_events.lock().clone();
-        assert_eq!(
-            events.len(),
-            1,
-            "prediction and capture_sample for A should have settled, got: {events:?}"
-        );
-        assert_eq!(events[0].0, EditPredictionId("prediction-a".into()));
-    }
-
-    // --- Phase 5: let more time pass for region B to settle ---
-    // B's last edit was Q/4 before A settled. The worker rescheduled to
-    // B's last_edit_at + Q, which is 3Q/4 from now.
-    cx.executor()
-        .advance_clock(EDIT_PREDICTION_SETTLED_QUIESCENCE * 3 / 4);
-    cx.run_until_parked();
-
-    {
-        let events = settled_events.lock().clone();
-        assert_eq!(
-            events.len(),
-            2,
-            "both prediction and capture_sample settled events should be emitted for each request, got: {events:?}"
-        );
-        assert_eq!(events[1].0, EditPredictionId("prediction-b".into()));
-    }
 }
 
 #[gpui::test]

@@ -1,10 +1,8 @@
-use std::{cmp, sync::Arc, time::Duration};
+use std::{cmp, time::Duration};
 
-use client::{Client, UserStore};
-use cloud_llm_client::EditPredictionRejectReason;
 use edit_prediction_types::{
     EditPredictionDelegate, EditPredictionDiscardReason, EditPredictionIconSet,
-    EditPredictionRequestTrigger, SuggestionDisplayType,
+    EditPredictionRequestTrigger,
 };
 use gpui::{App, Entity, prelude::*};
 use language::ToPoint as _;
@@ -18,13 +16,8 @@ pub struct ZedEditPredictionDelegate {
 }
 
 impl ZedEditPredictionDelegate {
-    pub fn new(
-        project: Entity<Project>,
-        client: &Arc<Client>,
-        user_store: &Entity<UserStore>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let store = EditPredictionStore::global(client, user_store, cx);
+    pub fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
+        let store = EditPredictionStore::global(cx);
         store.update(cx, |store, cx| {
             store.register_project(&project, cx);
         });
@@ -62,10 +55,6 @@ impl EditPredictionDelegate for ZedEditPredictionDelegate {
         self.store.read(cx).icons(cx)
     }
 
-    fn usage(&self, cx: &App) -> Option<client::EditPredictionUsage> {
-        self.store.read(cx).usage(cx)
-    }
-
     fn is_enabled(
         &self,
         _buffer: &Entity<language::Buffer>,
@@ -87,16 +76,6 @@ impl EditPredictionDelegate for ZedEditPredictionDelegate {
         trigger: EditPredictionRequestTrigger,
         cx: &mut Context<Self>,
     ) {
-        let store = self.store.read(cx);
-
-        if store.user_store.read_with(cx, |user_store, cx| {
-            user_store.account_too_young()
-                || user_store.has_overdue_invoices()
-                || crate::zed_edit_predictions_excluded_from_plan(user_store, cx)
-        }) {
-            return;
-        }
-
         self.store.update(cx, |store, cx| {
             if let Some(current) =
                 store.prediction_at(&buffer, Some(cursor_position), &self.project, cx)
@@ -124,19 +103,9 @@ impl EditPredictionDelegate for ZedEditPredictionDelegate {
         });
     }
 
-    fn discard(&mut self, reason: EditPredictionDiscardReason, cx: &mut Context<Self>) {
-        let reject_reason = match reason {
-            EditPredictionDiscardReason::Rejected => EditPredictionRejectReason::Rejected,
-            EditPredictionDiscardReason::Ignored => EditPredictionRejectReason::Discarded,
-        };
-        self.store.update(cx, |store, cx| {
-            store.reject_current_prediction(reject_reason, &self.project, cx);
-        });
-    }
-
-    fn did_show(&mut self, display_type: SuggestionDisplayType, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| {
-            store.did_show_current_prediction(&self.project, display_type, cx);
+    fn discard(&mut self, _reason: EditPredictionDiscardReason, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, _cx| {
+            store.reject_current_prediction(&self.project);
         });
     }
 
@@ -165,20 +134,12 @@ impl EditPredictionDelegate for ZedEditPredictionDelegate {
             let snapshot = buffer.snapshot();
 
             let Some(edits) = prediction.interpolate(&snapshot) else {
-                store.reject_current_prediction(
-                    EditPredictionRejectReason::InterpolateFailed,
-                    &self.project,
-                    cx,
-                );
+                store.reject_current_prediction(&self.project);
                 return None;
             };
 
             if edits.is_empty() {
-                store.reject_current_prediction(
-                    EditPredictionRejectReason::InterpolatedEmpty,
-                    &self.project,
-                    cx,
-                );
+                store.reject_current_prediction(&self.project);
                 return None;
             }
 
