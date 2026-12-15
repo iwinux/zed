@@ -17,10 +17,10 @@ use settings::{DelayMs, DocumentFoldingRanges, DocumentSymbols, IntoGpui, Semant
 
 pub use settings::{
     AutoIndentMode, CompletionSettingsContent, ConfiguredLanguageServer,
-    EditPredictionDataCollectionChoice, EditPredictionPromptFormatContent, EditPredictionProvider,
-    EditPredictionsMode, FormatOnSave, Formatter, FormatterList, InlayHintKind,
-    LanguageSettingsContent, LineEndingSetting, LspInsertMode, REST_OF_LANGUAGE_SERVERS,
-    RewrapBehavior, ShowWhitespaceSetting, SoftWrap, SoftWrapIndent, WordsCompletionMode,
+    EditPredictionPromptFormatContent, EditPredictionProvider, EditPredictionsMode, FormatOnSave,
+    Formatter, FormatterList, InlayHintKind, LanguageSettingsContent, LineEndingSetting,
+    LspInsertMode, REST_OF_LANGUAGE_SERVERS, RewrapBehavior, ShowWhitespaceSetting, SoftWrap,
+    SoftWrapIndent, WordsCompletionMode,
 };
 use settings::{RegisterSetting, Settings, SettingsLocation, SettingsStore, merge_from::MergeFrom};
 use shellexpand;
@@ -530,11 +530,6 @@ pub struct EditPredictionSettings {
     pub open_ai_compatible_api: Option<OpenAiCompatibleEditPredictionSettings>,
     /// Settings specific to Zed's Edit Predictions provider.
     pub zed: ZedEditPredictionSettings,
-    /// Controls whether training data collection is enabled.
-    ///
-    /// `Default` means the value stored in the legacy KV store is used as a fallback,
-    /// preserving existing users' choices without a migration.
-    pub allow_data_collection: EditPredictionDataCollectionChoice,
 }
 
 impl EditPredictionSettings {
@@ -977,7 +972,6 @@ impl settings::Settings for AllLanguageSettings {
                 zed: ZedEditPredictionSettings {
                     prediction_debounce: zed_settings.prediction_debounce.unwrap(),
                 },
-                allow_data_collection: edit_predictions.allow_data_collection.unwrap_or_default(),
             },
             defaults: default_language_settings,
             languages,

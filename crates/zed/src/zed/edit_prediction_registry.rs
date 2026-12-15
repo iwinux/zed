@@ -198,7 +198,6 @@ fn assign_edit_prediction_provider(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    // TODO: Do we really want to collect data only for singleton buffers?
     let singleton_buffer = editor.buffer().read(cx).as_singleton();
 
     match provider_config {
@@ -231,13 +230,7 @@ fn assign_edit_prediction_provider(
                 });
 
                 let provider = cx.new(|cx| {
-                    ZedEditPredictionDelegate::new(
-                        project.clone(),
-                        singleton_buffer,
-                        &client,
-                        &user_store,
-                        cx,
-                    )
+                    ZedEditPredictionDelegate::new(project.clone(), &client, &user_store, cx)
                 });
                 editor.set_edit_prediction_provider(Some(provider), trigger, window, cx);
             }

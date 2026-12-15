@@ -1,11 +1,9 @@
 use anyhow::{Context as _, Result, anyhow};
-use buffer_diff::BufferDiff;
 use client::{Client, EditPredictionUsage, UserStore, global_llm_token, zed_urls};
 use cloud_api_client::LlmApiToken;
 use cloud_api_types::{
-    EditPredictionRecentFile, EditPredictionSettledKeptChars,
-    MAX_EDIT_PREDICTION_SETTLED_PER_REQUEST, OrganizationId, SettledEditPrediction,
-    SettledEditPredictionSampleData, SubmitEditPredictionSettledBatchBody,
+    EditPredictionSettledKeptChars, MAX_EDIT_PREDICTION_SETTLED_PER_REQUEST, OrganizationId,
+    SettledEditPrediction, SubmitEditPredictionSettledBatchBody,
     SubmitEditPredictionSettledResponse,
 };
 use cloud_llm_client::predict_edits_v3::{
@@ -21,7 +19,7 @@ use cloud_llm_client::{
     ZED_VERSION_HEADER_NAME,
 };
 use collections::{HashMap, HashSet};
-use db::kvp::{Dismissable, KeyValueStore};
+use db::kvp::Dismissable;
 use edit_prediction_context::{RelatedExcerptStore, RelatedExcerptStoreEvent, RelatedFile};
 use edit_prediction_types::EditPredictionRequestTrigger;
 use feature_flags::{FeatureFlag, FeatureFlagAppExt as _, PresenceFlag, register_feature_flag};
@@ -45,16 +43,13 @@ use language::{
     EditPredictionsMode, EditPreview, File, OffsetRangeExt, Point, TextBufferSnapshot, ToOffset,
     ToPoint, language_settings::all_language_settings,
 };
-use project::{Project, ProjectPath, WorktreeId};
+use project::{Project, ProjectPath};
 use release_channel::AppVersion;
 use semver::Version;
 use serde::de::DeserializeOwned;
-use settings::{
-    EditPredictionDataCollectionChoice, EditPredictionProvider, SettingsStore, update_settings_file,
-};
+use settings::{EditPredictionProvider, SettingsStore, update_settings_file};
 use std::collections::{VecDeque, hash_map};
 use std::env;
-use std::rc::Rc;
 use text::{AnchorRangeExt, Edit};
 use workspace::Workspace;
 use workspace::notifications::{
@@ -74,10 +69,8 @@ use thiserror::Error;
 use util::{ResultExt as _, rel_path::RelPath};
 
 pub mod cursor_excerpt;
-pub mod data_collection;
 pub mod example_spec;
 pub mod fim;
-mod license_detection;
 pub mod metrics;
 mod prediction;
 pub mod sweep_prompt;
@@ -92,9 +85,7 @@ pub mod zeta;
 mod edit_prediction_tests;
 
 use crate::cursor_excerpt::expand_context_syntactically_then_linewise;
-use crate::data_collection::{CapturedPredictionContext, capture_prediction_context};
 use crate::example_spec::RecentFile;
-use crate::license_detection::LicenseDetectionWatcher;
 pub use crate::metrics::{KeptRateResult, compute_kept_rate};
 use crate::prediction::EditPredictionResult;
 pub use crate::prediction::{EditPrediction, EditPredictionId, EditPredictionInputs};
@@ -119,13 +110,11 @@ const EDIT_HISTORY_DIFF_SIZE_LIMIT: usize = 2048 * 3; // ~2048 tokens or ~50% of
 const COLLABORATOR_EDIT_LOCALITY_CONTEXT_TOKENS: usize = 512;
 const GIT_CHANGED_FILE_SETS_COMMIT_LIMIT: usize = 100;
 const LAST_CHANGE_GROUPING_TIME: Duration = Duration::from_secs(1);
-const ZED_PREDICT_DATA_COLLECTION_CHOICE: &str = "zed_predict_data_collection_choice";
 const REJECT_REQUEST_DEBOUNCE: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT_BACKOFF: Duration = Duration::from_secs(10);
 
 const EDIT_PREDICTION_SETTLED_TTL: Duration = Duration::from_secs(60 * 5);
 const EDIT_PREDICTION_SETTLED_QUIESCENCE: Duration = Duration::from_secs(10);
-const EDIT_PREDICTION_CAPTURE_MAX_FUTURE_EVENTS: usize = 4;
 const EDIT_PREDICTION_SETTLED_MAX_EDITABLE_REGION_BYTES: usize = 4 * 1024;
 
 pub struct EditPredictionJumpsFeatureFlag;
@@ -168,7 +157,6 @@ pub struct EditPredictionStore {
     request_backoff_until: Option<Instant>,
     preferred_experiment: Option<String>,
     available_experiments: Vec<String>,
-    legacy_data_collection_enabled: bool,
     reject_predictions_tx: mpsc::UnboundedSender<EditPredictionRejectionPayload>,
     settled_predictions_tx: mpsc::UnboundedSender<Instant>,
     #[cfg(test)]
@@ -200,8 +188,6 @@ pub struct EditPredictionModelInput {
     trigger: PredictEditsRequestTrigger,
     diagnostic_search_range: Range<Point>,
     debug_tx: Option<mpsc::UnboundedSender<DebugEvent>>,
-    can_collect_data: bool,
-    is_open_source: bool,
     allow_jump: bool,
 }
 
@@ -251,7 +237,6 @@ pub struct StoredEvent {
 }
 
 pub(crate) struct StoredFileContext {
-    pub(crate) uncommitted_diff: Option<Entity<BufferDiff>>,
     pub(crate) git_changed_file_sets: Option<Arc<FileHistoryChangedFileSets>>,
     pub(crate) git_changed_file_sets_task: Option<Task<()>>,
 }
@@ -346,7 +331,6 @@ fn push_recent_file(files: &mut VecDeque<RecentFile>, mut file: RecentFile) {
 struct ProjectState {
     events: VecDeque<StoredEvent>,
     last_event: Option<LastEvent>,
-    next_last_event_seq: u64,
     recently_viewed_files: VecDeque<RecentFile>,
     recently_opened_files: VecDeque<RecentFile>,
     registered_buffers: HashMap<gpui::EntityId, RegisteredBuffer>,
@@ -360,7 +344,6 @@ struct ProjectState {
     last_edit_prediction_refresh: Option<(EntityId, Instant)>,
     cancelled_predictions: HashSet<usize>,
     context: Entity<RelatedExcerptStore>,
-    license_detection_watchers: HashMap<WorktreeId, Rc<LicenseDetectionWatcher>>,
     _subscriptions: [gpui::Subscription; 2],
 }
 
@@ -371,8 +354,8 @@ impl ProjectState {
             .cloned()
             .chain(self.last_event.as_ref().iter().flat_map(|event| {
                 let (one, two) = event.split_by_pause();
-                let one = one.finalize(&self.license_detection_watchers, cx);
-                let two = two.and_then(|two| two.finalize(&self.license_detection_watchers, cx));
+                let one = one.finalize(cx);
+                let two = two.and_then(|two| two.finalize(cx));
                 one.into_iter().chain(two)
             }))
             .collect()
@@ -434,7 +417,6 @@ impl ProjectState {
             context
         } else {
             let context = cx.new(|_| StoredFileContext {
-                uncommitted_diff: None,
                 git_changed_file_sets: None,
                 git_changed_file_sets_task: None,
             });
@@ -460,18 +442,7 @@ impl ProjectState {
         let Some(last_event) = self.last_event.take() else {
             return;
         };
-        let event = last_event.finalize(&self.license_detection_watchers, cx);
-
-        for capture in &mut self.pending_prediction_captures {
-            capture.try_record_future_event(
-                &last_event,
-                event.as_ref(),
-                &self.license_detection_watchers,
-                cx,
-            );
-        }
-
-        let Some(event) = event else {
+        let Some(event) = last_event.finalize(cx) else {
             return;
         };
         if self.events.len() + 1 >= EVENT_COUNT_MAX {
@@ -483,9 +454,6 @@ impl ProjectState {
     fn clear_history(&mut self) {
         self.events.clear();
         self.last_event.take();
-        for capture in &mut self.pending_prediction_captures {
-            capture.sample_data = None;
-        }
     }
 }
 
@@ -574,93 +542,10 @@ struct PendingPredictionCapture {
     ts_error_count_before_prediction: usize,
     ts_error_count_after_prediction: usize,
     organization_id: Option<OrganizationId>,
-    can_collect_data: bool,
-    is_in_open_source_repo: bool,
-    sample_data: Option<PendingPredictionCaptureSampleData>,
     model_version: Option<String>,
     enqueued_at: Instant,
     last_edit_at: Instant,
     e2e_latency: std::time::Duration,
-}
-
-struct PendingPredictionCaptureSampleData {
-    context_task: Task<Result<CapturedPredictionContext>>,
-    editable_path: Arc<Path>,
-    editable_offset_range: Range<usize>,
-    next_edit_cursor_offset: Option<usize>,
-    future_edit_history_events: Vec<Arc<zeta_prompt::Event>>,
-    navigation_history: VecDeque<RecentFile>,
-    edit_events_before_quiescence: u32,
-    prompt_history_boundary: Option<PromptHistoryBoundary>,
-}
-
-/// Marks where the prompt's edit history ended. Sample data may only include
-/// content the user produced after this point.
-struct PromptHistoryBoundary {
-    /// The seq of the first event this capture is expected to observe: the
-    /// event that was pending when the prediction was requested, or the next
-    /// event to be created if none was pending. Observing a later seq first
-    /// means events were lost while the prediction request was in flight.
-    first_event_seq: u64,
-    /// The prompt's end snapshot within the event that was pending when the
-    /// prediction was requested, if any. The first observed event is trimmed
-    /// to its suffix after this snapshot.
-    snapshot: Option<TextBufferSnapshot>,
-}
-
-impl PendingPredictionCapture {
-    /// Records the project's last event (pending or finalizing) into this
-    /// sample's future edit history. Returns false if the sample must be
-    /// dropped because its future history can't be captured accurately.
-    fn try_record_future_event(
-        &mut self,
-        last_event: &LastEvent,
-        finalized_event: Option<&StoredEvent>,
-        license_detection_watchers: &HashMap<WorktreeId, Rc<LicenseDetectionWatcher>>,
-        cx: &App,
-    ) {
-        let Some(sample) = &mut self.sample_data else {
-            return;
-        };
-        let boundary = sample.prompt_history_boundary.take();
-        let suffix_snapshot = match &boundary {
-            Some(boundary) => {
-                if last_event.seq != boundary.first_event_seq {
-                    // Events were finalized before this capture was enqueued,
-                    // so events are missing from the future history.
-                    self.sample_data.take();
-                    return;
-                }
-                boundary.snapshot.as_ref()
-            }
-            None => None,
-        };
-
-        let event = match suffix_snapshot {
-            Some(snapshot) => {
-                let suffix = last_event
-                    .suffix_after(snapshot)
-                    .and_then(|suffix| suffix.finalize(license_detection_watchers, cx));
-                let Some(suffix) = suffix else {
-                    return;
-                };
-                suffix.event
-            }
-            None => match finalized_event {
-                Some(event) => event.event.clone(),
-                None => return,
-            },
-        };
-
-        if !event.in_open_source_repo() {
-            self.sample_data.take();
-            return;
-        }
-        sample.edit_events_before_quiescence += 1;
-        if sample.future_edit_history_events.len() < EDIT_PREDICTION_CAPTURE_MAX_FUTURE_EVENTS {
-            sample.future_edit_history_events.push(event);
-        }
-    }
 }
 
 struct RegisteredBuffer {
@@ -672,8 +557,6 @@ struct RegisteredBuffer {
 
 #[derive(Clone)]
 struct LastEvent {
-    /// Project-wide monotonic sequence number identifying this event.
-    seq: u64,
     old_snapshot: TextBufferSnapshot,
     new_snapshot: TextBufferSnapshot,
     old_file: Option<Arc<dyn File>>,
@@ -688,24 +571,9 @@ struct LastEvent {
 }
 
 impl LastEvent {
-    pub fn finalize(
-        &self,
-        license_detection_watchers: &HashMap<WorktreeId, Rc<LicenseDetectionWatcher>>,
-        cx: &App,
-    ) -> Option<StoredEvent> {
+    pub fn finalize(&self, cx: &App) -> Option<StoredEvent> {
         let path = buffer_path_with_id_fallback(self.new_file.as_ref(), &self.new_snapshot, cx);
         let old_path = buffer_path_with_id_fallback(self.old_file.as_ref(), &self.old_snapshot, cx);
-
-        let in_open_source_repo =
-            [self.new_file.as_ref(), self.old_file.as_ref()]
-                .iter()
-                .all(|file| {
-                    file.is_some_and(|file| {
-                        license_detection_watchers
-                            .get(&file.worktree_id(cx))
-                            .is_some_and(|watcher| watcher.is_project_open_source())
-                    })
-                });
 
         let (diff, old_range, new_range) = compute_diff_between_snapshots_in_range(
             &self.old_snapshot,
@@ -723,7 +591,7 @@ impl LastEvent {
                     diff,
                     old_range,
                     new_range: new_range.clone(),
-                    in_open_source_repo,
+                    in_open_source_repo: false,
                     predicted: self.predicted,
                 }),
                 old_snapshot: self.old_snapshot.clone(),
@@ -964,7 +832,6 @@ impl EditPredictionStore {
 
     pub fn new(client: Arc<Client>, user_store: Entity<UserStore>, cx: &mut Context<Self>) -> Self {
         let llm_token = global_llm_token(cx);
-        let legacy_data_collection_enabled = Self::load_legacy_data_collection_enabled(cx);
 
         let (reject_tx, reject_rx) = mpsc::unbounded();
         cx.background_spawn({
@@ -1037,7 +904,6 @@ impl EditPredictionStore {
             request_backoff_until: None,
             preferred_experiment: None,
             available_experiments: Vec::new(),
-            legacy_data_collection_enabled,
 
             reject_predictions_tx: reject_tx,
             settled_predictions_tx,
@@ -1208,13 +1074,7 @@ impl EditPredictionStore {
                 project_state.context.update(cx, |context, cx| {
                     context
                         .related_files_with_buffers(cx)
-                        .map(|(mut related_file, buffer)| {
-                            related_file.in_open_source_repo = buffer
-                                .read(cx)
-                                .file()
-                                .map_or(false, |file| self.is_file_open_source(&project, file, cx));
-                            related_file
-                        })
+                        .map(|(related_file, _buffer)| related_file)
                         .collect()
                 })
             })
@@ -1345,7 +1205,6 @@ impl EditPredictionStore {
                 },
                 events: VecDeque::new(),
                 last_event: None,
-                next_last_event_seq: 0,
                 recently_viewed_files: VecDeque::new(),
                 recently_opened_files: VecDeque::new(),
                 debug_tx: None,
@@ -1358,7 +1217,6 @@ impl EditPredictionStore {
                 pending_prediction_captures: Vec::new(),
                 next_pending_prediction_id: 0,
                 last_edit_prediction_refresh: None,
-                license_detection_watchers: HashMap::default(),
                 _subscriptions: [
                     cx.subscribe(&project, Self::handle_project_event),
                     cx.observe_release(&project, move |this, _, cx| {
@@ -1480,22 +1338,6 @@ impl EditPredictionStore {
                         path: path.path.as_std_path().into(),
                         cursor_position,
                     };
-                    let can_collect_navigation = project_state
-                        .license_detection_watchers
-                        .get(&path.worktree_id)
-                        .is_some_and(|watcher| watcher.is_project_open_source());
-                    for capture in &mut project_state.pending_prediction_captures {
-                        if let Some(sample_data) = capture.sample_data.as_mut() {
-                            if can_collect_navigation {
-                                push_recent_file(
-                                    &mut sample_data.navigation_history,
-                                    recent_file.clone(),
-                                );
-                            } else {
-                                capture.sample_data = None;
-                            }
-                        }
-                    }
                     push_recent_file(&mut project_state.recently_viewed_files, recent_file);
                 }
             }
@@ -1510,29 +1352,6 @@ impl EditPredictionStore {
         cx: &mut Context<Self>,
     ) -> &'a mut RegisteredBuffer {
         let buffer_id = buffer.entity_id();
-
-        if let Some(file) = buffer.read(cx).file() {
-            let worktree_id = file.worktree_id(cx);
-            if let Some(worktree) = project.read(cx).worktree_for_id(worktree_id, cx) {
-                project_state
-                    .license_detection_watchers
-                    .entry(worktree_id)
-                    .or_insert_with(|| {
-                        let project_entity_id = project.entity_id();
-                        cx.observe_release(&worktree, move |this, _worktree, _cx| {
-                            let Some(project_state) = this.projects.get_mut(&project_entity_id)
-                            else {
-                                return;
-                            };
-                            project_state
-                                .license_detection_watchers
-                                .remove(&worktree_id);
-                        })
-                        .detach();
-                        Rc::new(LicenseDetectionWatcher::new(&worktree, cx))
-                    });
-            }
-        }
 
         match project_state.registered_buffers.entry(buffer_id) {
             hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -1622,14 +1441,6 @@ impl EditPredictionStore {
                 && edit_range.overlaps(&pending_capture.editable_anchor_range, &new_snapshot)
             {
                 pending_capture.last_edit_at = now;
-                if is_local
-                    && !is_predicted
-                    && let Some(sample_data) = pending_capture.sample_data.as_mut()
-                    && sample_data.next_edit_cursor_offset.is_none()
-                {
-                    sample_data.next_edit_cursor_offset =
-                        Some(edit_range.start.to_offset(&new_snapshot));
-                }
             }
         }
 
@@ -1707,10 +1518,7 @@ impl EditPredictionStore {
             file_context
         });
 
-        let seq = project_state.next_last_event_seq;
-        project_state.next_last_event_seq += 1;
         project_state.last_event = Some(LastEvent {
-            seq,
             old_file,
             new_file,
             old_snapshot,
@@ -1897,22 +1705,13 @@ impl EditPredictionStore {
             let mut oldest_edited_at = None;
             let mut ready_predictions = Vec::new();
 
-            this.update(cx, |this, cx| {
+            this.update(cx, |this, _cx| {
                 for project_state in this.projects.values_mut() {
                     let ProjectState {
-                        last_event,
-                        next_last_event_seq,
                         registered_buffers,
-                        license_detection_watchers,
                         pending_prediction_captures,
                         ..
                     } = project_state;
-                    let pending_last_event = last_event.as_ref().map(|last_event| {
-                        (
-                            last_event,
-                            last_event.finalize(license_detection_watchers, cx),
-                        )
-                    });
                     let mut pending_index = 0;
                     while pending_index < pending_prediction_captures.len() {
                         let pending_capture = &pending_prediction_captures[pending_index];
@@ -1946,26 +1745,7 @@ impl EditPredictionStore {
                                 .snapshot
                                 .text_for_range(editable_offset_range)
                                 .collect::<String>();
-                            let mut pending_capture =
-                                pending_prediction_captures.remove(pending_index);
-                            if let Some((last_event, finalized_event)) = pending_last_event.as_ref()
-                            {
-                                pending_capture.try_record_future_event(
-                                    last_event,
-                                    finalized_event.as_ref(),
-                                    license_detection_watchers,
-                                    cx,
-                                );
-                            } else if pending_capture
-                                .sample_data
-                                .as_ref()
-                                .and_then(|sample| sample.prompt_history_boundary.as_ref())
-                                .is_some_and(|boundary| {
-                                    boundary.first_event_seq != *next_last_event_seq
-                                })
-                            {
-                                pending_capture.sample_data = None;
-                            }
+                            let pending_capture = pending_prediction_captures.remove(pending_index);
                             ready_predictions.push((pending_capture, settled_editable_region));
                             continue;
                         }
@@ -2024,21 +1804,11 @@ impl EditPredictionStore {
         edited_buffer_snapshot: &BufferSnapshot,
         editable_offset_range: Range<usize>,
         edit_preview: &EditPreview,
-        context_task: Option<Task<Result<CapturedPredictionContext>>>,
-        prompt_history_boundary: Option<PromptHistoryBoundary>,
         model_version: Option<String>,
         e2e_latency: std::time::Duration,
         cx: &mut Context<Self>,
     ) {
         let this = &mut *self;
-        let is_in_open_source_repo = edited_buffer_snapshot
-            .file()
-            .map_or(false, |file| this.is_file_open_source(project, file, cx));
-        let can_collect_data = !cfg!(test)
-            && is_in_open_source_repo
-            && this.is_data_collection_enabled(cx)
-            && matches!(this.edit_prediction_model, EditPredictionModel::Zeta);
-
         let organization_id = this
             .user_store
             .read(cx)
@@ -2075,23 +1845,6 @@ impl EditPredictionStore {
         let editable_anchor_range =
             edited_buffer_snapshot.anchor_range_inside(editable_offset_range.clone());
         let now = cx.background_executor().now();
-        let sample_data = if can_collect_data
-            && let Some(context_task) = context_task
-            && let Some(file) = edited_buffer_snapshot.file()
-        {
-            Some(PendingPredictionCaptureSampleData {
-                context_task,
-                editable_path: file.path().as_std_path().into(),
-                editable_offset_range,
-                next_edit_cursor_offset: None,
-                future_edit_history_events: Vec::new(),
-                navigation_history: VecDeque::new(),
-                edit_events_before_quiescence: 0,
-                prompt_history_boundary,
-            })
-        } else {
-            None
-        };
         project_state
             .pending_prediction_captures
             .push(PendingPredictionCapture {
@@ -2103,9 +1856,6 @@ impl EditPredictionStore {
                 ts_error_count_before_prediction,
                 ts_error_count_after_prediction,
                 organization_id,
-                can_collect_data,
-                is_in_open_source_repo,
-                sample_data,
                 model_version,
                 e2e_latency,
                 enqueued_at: now,
@@ -2289,9 +2039,6 @@ async fn send_settled_batches(
                     predicted_editable_region,
                     ts_error_count_before_prediction,
                     ts_error_count_after_prediction,
-                    can_collect_data,
-                    is_in_open_source_repo,
-                    sample_data,
                     model_version,
                     e2e_latency,
                     ..
@@ -2302,42 +2049,14 @@ async fn send_settled_batches(
                     &settled_editable_region,
                 );
 
-                let sample_data = if can_collect_data
-                    && let Some(sample_data) = sample_data
-                    && let Ok(context) = sample_data.context_task.await
-                {
-                    Some(SettledEditPredictionSampleData {
-                        repository_url: context.repository_url,
-                        revision: context.revision,
-                        uncommitted_diff: context.uncommitted_diff,
-                        editable_path: sample_data.editable_path,
-                        editable_offset_range: sample_data.editable_offset_range,
-                        buffer_diagnostics: context.buffer_diagnostics,
-                        editable_context: context.editable_context,
-                        future_edit_history_events: sample_data.future_edit_history_events,
-                        navigation_history: sample_data
-                            .navigation_history
-                            .into_iter()
-                            .map(|file| EditPredictionRecentFile {
-                                path: file.path,
-                                cursor_position: file.cursor_position,
-                            })
-                            .collect(),
-                        edit_events_before_quiescence: sample_data.edit_events_before_quiescence,
-                        next_edit_cursor_offset: sample_data.next_edit_cursor_offset,
-                    })
-                } else {
-                    None
-                };
-
                 batch.push(SettledEditPrediction {
                     request_id: request_id.0.to_string(),
-                    settled_editable_region: can_collect_data.then_some(settled_editable_region),
+                    settled_editable_region: None,
                     ts_error_count_before_prediction,
                     ts_error_count_after_prediction,
-                    can_collect_data,
-                    is_in_open_source_repo,
-                    sample_data,
+                    can_collect_data: false,
+                    is_in_open_source_repo: false,
+                    sample_data: None,
                     kept_chars: EditPredictionSettledKeptChars {
                         candidate_new: kept_rate_result.candidate_new_chars,
                         reference_new: kept_rate_result.reference_new_chars,
@@ -2653,24 +2372,9 @@ impl EditPredictionStore {
         }
 
         self.get_or_init_project(&project, cx);
-        let (stored_events, prompt_history_boundary, debug_tx) = {
+        let (stored_events, debug_tx) = {
             let project_state = self.projects.get(&project.entity_id()).unwrap();
-            (
-                project_state.events(cx),
-                Some(PromptHistoryBoundary {
-                    first_event_seq: project_state
-                        .last_event
-                        .as_ref()
-                        .map_or(project_state.next_last_event_seq, |last_event| {
-                            last_event.seq
-                        }),
-                    snapshot: project_state
-                        .last_event
-                        .as_ref()
-                        .map(|last_event| last_event.new_snapshot.clone()),
-                }),
-                project_state.debug_tx.clone(),
-            )
+            (project_state.events(cx), project_state.debug_tx.clone())
         };
         let events: Vec<Arc<zeta_prompt::Event>> =
             stored_events.iter().map(|e| e.event.clone()).collect();
@@ -2689,42 +2393,6 @@ impl EditPredictionStore {
             EditPredictionsMode::Subtle => PredictEditsMode::Subtle,
         };
 
-        let buffer_id = active_buffer.read(cx).remote_id();
-        let (repository_url, revision) = project
-            .read(cx)
-            .git_store()
-            .read(cx)
-            .repository_and_path_for_buffer_id(buffer_id, cx)
-            .map(|(repository, _)| {
-                let snapshot = repository.read(cx).snapshot();
-                (
-                    snapshot
-                        .remote_origin_url
-                        .clone()
-                        .or_else(|| snapshot.remote_upstream_url.clone()),
-                    snapshot
-                        .head_commit
-                        .as_ref()
-                        .map(|commit| commit.sha.to_string()),
-                )
-            })
-            .unwrap_or_default();
-
-        let is_staff_zed_repo = cx.is_staff()
-            && repository_url
-                .as_ref()
-                .is_some_and(|url| is_zed_industries_repo(url));
-        let is_open_source = is_staff_zed_repo
-            || (snapshot
-                .file()
-                .map_or(false, |file| self.is_file_open_source(&project, file, cx))
-                && events.iter().all(|event| event.in_open_source_repo())
-                && related_files.iter().all(|file| file.in_open_source_repo));
-
-        let can_collect_data = !cfg!(test)
-            && is_open_source
-            && self.is_data_collection_enabled(cx)
-            && matches!(self.edit_prediction_model, EditPredictionModel::Zeta);
         let editable_context = allow_jump.then(|| {
             self.collect_editable_context(
                 project.clone(),
@@ -2741,51 +2409,18 @@ impl EditPredictionStore {
             snapshot,
             position,
             events,
-            stored_events: stored_events.clone(),
+            stored_events,
             related_files,
             editable_context,
             mode,
             trigger,
             diagnostic_search_range,
             debug_tx,
-            can_collect_data,
-            is_open_source,
             allow_jump,
         };
 
         let task = match self.edit_prediction_model {
-            EditPredictionModel::Zeta => {
-                let context_task = can_collect_data
-                    .then(|| {
-                        let editable_context_task = self.collect_editable_context(
-                            inputs.project.clone(),
-                            inputs.buffer.clone(),
-                            inputs.position,
-                            Vec::new(),
-                            vec![ContextSource::CurrentFile, ContextSource::EditHistory],
-                            cx,
-                        );
-                        capture_prediction_context(
-                            inputs.project.clone(),
-                            inputs.buffer.clone(),
-                            inputs.position,
-                            stored_events,
-                            repository_url.clone(),
-                            revision,
-                            editable_context_task,
-                            cx,
-                        )
-                    })
-                    .flatten();
-                zeta::request_prediction_with_zeta(
-                    self,
-                    inputs,
-                    context_task,
-                    prompt_history_boundary,
-                    repository_url,
-                    cx,
-                )
-            }
+            EditPredictionModel::Zeta => zeta::request_prediction_with_zeta(self, inputs, cx),
             EditPredictionModel::Fim { format } => fim::request_prediction(inputs, format, cx),
             EditPredictionModel::SweepPrompt => sweep_prompt::request_prediction(inputs, cx),
         };
@@ -3057,67 +2692,6 @@ impl EditPredictionStore {
             })
             .collect();
     }
-
-    fn is_file_open_source(
-        &self,
-        project: &Entity<Project>,
-        file: &Arc<dyn File>,
-        cx: &App,
-    ) -> bool {
-        if !file.is_local() || file.is_private() {
-            return false;
-        }
-        let Some(project_state) = self.projects.get(&project.entity_id()) else {
-            return false;
-        };
-        project_state
-            .license_detection_watchers
-            .get(&file.worktree_id(cx))
-            .as_ref()
-            .is_some_and(|watcher| watcher.is_project_open_source())
-    }
-
-    pub(crate) fn is_data_collection_enabled(&self, cx: &App) -> bool {
-        if !self.is_data_collection_allowed_by_organization(cx) {
-            return false;
-        }
-
-        if cx.is_staff() {
-            return true;
-        }
-
-        match all_language_settings(None, cx)
-            .edit_predictions
-            .allow_data_collection
-        {
-            EditPredictionDataCollectionChoice::Yes => true,
-            EditPredictionDataCollectionChoice::No => false,
-            // Fall back to the legacy KV entry captured when the store was
-            // created, preserving existing users' choices without per-request
-            // database reads.
-            EditPredictionDataCollectionChoice::Default => self.legacy_data_collection_enabled,
-        }
-    }
-
-    fn load_legacy_data_collection_enabled(cx: &App) -> bool {
-        KeyValueStore::global(cx)
-            .read_kvp(ZED_PREDICT_DATA_COLLECTION_CHOICE)
-            .log_err()
-            .flatten()
-            .as_deref()
-            == Some("true")
-    }
-
-    pub(crate) fn is_data_collection_allowed_by_organization(&self, cx: &App) -> bool {
-        self.user_store
-            .read(cx)
-            .current_organization_configuration()
-            .is_none_or(|organization_configuration| {
-                organization_configuration
-                    .edit_prediction
-                    .is_feedback_enabled
-            })
-    }
 }
 
 fn collaborator_edit_overlaps_locality_region(
@@ -3262,39 +2836,6 @@ pub struct ZedUpdateRequiredError {
 #[error("Cloud request timed out")]
 pub(crate) struct CloudRequestTimeoutError;
 
-struct ZedPredictUpsell;
-
-fn is_upsell_dismissed(cx: &App) -> bool {
-    // To make this backwards compatible with older versions of Zed, we
-    // check if the user has seen the previous Edit Prediction Onboarding
-    // before, by checking the data collection choice which was written to
-    // the database once the user clicked on "Accept and Enable"
-    let kvp = KeyValueStore::global(cx);
-    if kvp
-        .read_kvp(ZED_PREDICT_DATA_COLLECTION_CHOICE)
-        .log_err()
-        .is_some_and(|s| s.is_some())
-    {
-        return true;
-    }
-
-    kvp.read_kvp(ZedPredictUpsell::KEY)
-        .log_err()
-        .is_some_and(|s| s.is_some())
-}
-
-impl Dismissable for ZedPredictUpsell {
-    const KEY: &'static str = "dismissed-edit-predict-upsell";
-
-    fn dismissed(cx: &App) -> bool {
-        is_upsell_dismissed(cx)
-    }
-}
-
-pub fn should_show_upsell_modal(cx: &App) -> bool {
-    !is_upsell_dismissed(cx)
-}
-
 /// Returns whether the user is set up to use Zed's hosted edit predictions but their plan
 /// doesn't include them. Other providers, including OpenAI-compatible servers that
 /// run Zeta, don't go through Zed's servers and are unaffected.
@@ -3388,12 +2929,4 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
-}
-
-fn is_zed_industries_repo(url: &str) -> bool {
-    url.strip_prefix("https://github.com/zed-industries/")
-        .or_else(|| url.strip_prefix("http://github.com/zed-industries/"))
-        .or_else(|| url.strip_prefix("git@github.com:zed-industries/"))
-        .or_else(|| url.strip_prefix("ssh://git@github.com/zed-industries/"))
-        .is_some_and(|repo| !repo.is_empty())
 }
