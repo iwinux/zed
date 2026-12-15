@@ -181,7 +181,6 @@ impl VsCodeSettings {
     pub fn settings_content(&self) -> SettingsContent {
         SettingsContent {
             agent: None,
-            auto_update: None,
             base_keymap: None,
             command_palette: self
                 .read_u64("workbench.commandPalette.history")
