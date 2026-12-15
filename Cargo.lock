@@ -1552,7 +1552,6 @@ dependencies = [
  "credentials_provider",
  "derive_more",
  "feature_flags",
- "fs",
  "futures 0.3.34",
  "gpui",
  "gpui_tokio",
@@ -1561,7 +1560,6 @@ dependencies = [
  "log",
  "objc2-foundation 0.3.2",
  "parking_lot",
- "paths",
  "postage",
  "proxy_handshake",
  "rand 0.9.4",
@@ -1574,12 +1572,8 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "settings",
- "sha2",
  "smol",
- "telemetry",
- "telemetry_events",
  "thiserror 2.0.21",
- "time",
  "tiny_http",
  "tokio",
  "tokio-native-tls",
@@ -1587,7 +1581,6 @@ dependencies = [
  "url",
  "util",
  "windows 0.62.2",
- "worktree",
  "zed_credentials_provider",
 ]
 
@@ -2961,7 +2954,6 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
- "telemetry_events",
  "text",
  "toml 0.9.8",
  "ui",
@@ -5715,12 +5707,8 @@ name = "input_latency_ui"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "collections",
  "gpui",
  "hdrhistogram",
- "serde_json",
- "sysinfo 0.39.6",
- "telemetry",
 ]
 
 [[package]]
@@ -10578,7 +10566,6 @@ dependencies = [
  "smol",
  "sysinfo 0.39.6",
  "task",
- "telemetry",
  "tempfile",
  "terminal",
  "theme",
@@ -12405,20 +12392,6 @@ dependencies = [
 [[package]]
 name = "telemetry"
 version = "0.1.0"
-dependencies = [
- "futures 0.3.34",
- "serde_json",
- "telemetry_events",
-]
-
-[[package]]
-name = "telemetry_events"
-version = "0.1.0"
-dependencies = [
- "semver",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "tempfile"

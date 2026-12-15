@@ -50,6 +50,8 @@ REMOVED = {
     "extension_cli",
     # Computes the kept rate Zed's hosted edit predictions reported
     "edit_prediction_metrics",
+    # The events `client`'s telemetry sent to Zed
+    "telemetry_events",
 }
 
 # (kept crate, removed crate) -> dependency kinds. Empty since the removal finished;
