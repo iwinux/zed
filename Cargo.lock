@@ -4375,7 +4375,6 @@ dependencies = [
  "pretty_assertions",
  "project",
  "rand 0.9.4",
- "release_channel",
  "remote_connection",
  "schemars",
  "search",

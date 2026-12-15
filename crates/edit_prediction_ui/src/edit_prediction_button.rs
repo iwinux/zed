@@ -40,8 +40,6 @@ actions!(
     ]
 );
 
-const PRIVACY_DOCS: &str = "https://zed.dev/docs/ai/privacy-and-security";
-
 pub struct EditPredictionButton {
     editor_subscription: Option<(Subscription, usize)>,
     editor_enabled: Option<bool>,
@@ -345,17 +343,6 @@ impl EditPredictionButton {
                             .detach_and_log_err(cx);
                     }
                 }),
-        ).item(
-            ContextMenuEntry::new("View Docs")
-                .icon(IconName::FileGeneric)
-                .icon_color(Color::Muted)
-                .handler(move |_, cx| {
-                    telemetry::event!(
-                        "Edit Prediction Menu Action",
-                        action = "view_docs",
-                    );
-                    cx.open_url(PRIVACY_DOCS);
-                })
         );
 
         if !self.editor_enabled.unwrap_or(true) {
