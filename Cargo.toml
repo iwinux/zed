@@ -42,7 +42,6 @@ members = [
     "crates/explorer_command_injector",
     "crates/extension",
     "crates/extension_api",
-    "crates/extension_cli",
     "crates/extension_host",
     "crates/extension_suggest",
     "crates/extensions_ui",
