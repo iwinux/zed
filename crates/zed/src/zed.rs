@@ -5757,7 +5757,6 @@ mod tests {
                 "worktree_picker",
                 "zed",
                 "zed_actions",
-                "zeta",
             ];
             assert_eq!(
                 all_namespaces,

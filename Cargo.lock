@@ -3050,7 +3050,6 @@ name = "edit_prediction_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "buffer_diff",
  "client",
  "cloud_llm_client",
  "command_palette_hooks",
@@ -3065,21 +3064,17 @@ dependencies = [
  "indoc",
  "language",
  "language_model",
- "markdown",
- "menu",
  "multi_buffer",
  "paths",
  "project",
  "settings",
  "telemetry",
  "text",
- "theme_settings",
  "ui",
  "util",
  "workspace",
  "zed_actions",
  "zed_credentials_provider",
- "zeta_prompt",
 ]
 
 [[package]]

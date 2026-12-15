@@ -5,8 +5,8 @@ use cloud_api_client::LlmApiToken;
 use cloud_api_types::{
     EditPredictionRecentFile, EditPredictionSettledKeptChars,
     MAX_EDIT_PREDICTION_SETTLED_PER_REQUEST, OrganizationId, SettledEditPrediction,
-    SettledEditPredictionSampleData, SubmitEditPredictionFeedbackBody,
-    SubmitEditPredictionSettledBatchBody, SubmitEditPredictionSettledResponse,
+    SettledEditPredictionSampleData, SubmitEditPredictionSettledBatchBody,
+    SubmitEditPredictionSettledResponse,
 };
 use cloud_llm_client::predict_edits_v3::{
     PREDICT_EDITS_MODE_HEADER_NAME, PREDICT_EDITS_REQUEST_ID_HEADER_NAME,
@@ -99,7 +99,6 @@ pub use crate::metrics::{KeptRateResult, compute_kept_rate};
 use crate::prediction::EditPredictionResult;
 pub use crate::prediction::{EditPrediction, EditPredictionId, EditPredictionInputs};
 pub use language_model::ApiKeyState;
-pub use telemetry_events::EditPredictionRating;
 pub use zed_edit_prediction_delegate::ZedEditPredictionDelegate;
 
 actions!(
@@ -172,8 +171,6 @@ pub struct EditPredictionStore {
     legacy_data_collection_enabled: bool,
     reject_predictions_tx: mpsc::UnboundedSender<EditPredictionRejectionPayload>,
     settled_predictions_tx: mpsc::UnboundedSender<Instant>,
-    rateable_predictions: VecDeque<EditPrediction>,
-    rated_predictions: HashSet<EditPredictionId>,
     #[cfg(test)]
     settled_event_callback: Option<Box<dyn Fn(EditPredictionId, String)>>,
 }
@@ -1044,8 +1041,6 @@ impl EditPredictionStore {
 
             reject_predictions_tx: reject_tx,
             settled_predictions_tx,
-            rated_predictions: Default::default(),
-            rateable_predictions: Default::default(),
             #[cfg(test)]
             settled_event_callback: None,
         };
@@ -1111,12 +1106,7 @@ impl EditPredictionStore {
     }
 
     pub fn active_experiment(&self) -> Option<&str> {
-        self.preferred_experiment.as_deref().or_else(|| {
-            self.rateable_predictions
-                .iter()
-                .find_map(|p| p.model_version.as_ref())
-                .and_then(|model_version| model_version.strip_prefix("zeta2:"))
-        })
+        self.preferred_experiment.as_deref()
     }
 
     pub fn refresh_available_experiments(&mut self, cx: &mut Context<Self>) {
@@ -2172,15 +2162,6 @@ impl EditPredictionStore {
         if is_first_non_jump_show {
             current_prediction.was_shown = true;
         }
-
-        if is_first_non_jump_show {
-            self.rateable_predictions
-                .push_front(current_prediction.prediction.clone());
-            if self.rateable_predictions.len() > 50 {
-                let completion = self.rateable_predictions.pop_back().unwrap();
-                self.rated_predictions.remove(&completion.id);
-            }
-        }
     }
 
     fn reject_prediction(
@@ -2522,11 +2503,6 @@ impl EditPredictionStore {
                     } = prediction_result;
 
                     if let Some(reject_reason) = reject_reason {
-                        let should_allow_rating_prediction = matches!(
-                            reject_reason,
-                            EditPredictionRejectReason::Empty
-                                | EditPredictionRejectReason::InterpolatedEmpty
-                        );
                         let prediction_id = prediction.id.clone();
                         let model_version = prediction.model_version.clone();
 
@@ -2538,15 +2514,6 @@ impl EditPredictionStore {
                             Some(e2e_latency),
                             cx,
                         );
-
-                        if should_allow_rating_prediction {
-                            this.rateable_predictions.push_front(prediction);
-                            if this.rateable_predictions.len() > 50
-                                && let Some(completion) = this.rateable_predictions.pop_back()
-                            {
-                                this.rated_predictions.remove(&completion.id);
-                            }
-                        }
 
                         None
                     } else {
@@ -3150,66 +3117,6 @@ impl EditPredictionStore {
                     .edit_prediction
                     .is_feedback_enabled
             })
-    }
-
-    pub fn rateable_predictions(&self) -> impl DoubleEndedIterator<Item = &EditPrediction> {
-        self.rateable_predictions.iter()
-    }
-
-    pub fn rateable_predictions_count(&self) -> usize {
-        self.rateable_predictions.len()
-    }
-
-    pub fn is_prediction_rated(&self, id: &EditPredictionId) -> bool {
-        self.rated_predictions.contains(id)
-    }
-
-    pub fn rate_prediction(
-        &mut self,
-        prediction: &EditPrediction,
-        rating: EditPredictionRating,
-        feedback: String,
-        expected_output: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let organization = self.user_store.read(cx).current_organization();
-
-        self.rated_predictions.insert(prediction.id.clone());
-
-        cx.background_spawn({
-            let client = self.client.clone();
-            let prediction_id = prediction.id.to_string();
-            let inputs = serde_json::to_value(&prediction.inputs);
-            let output = prediction
-                .edit_preview
-                .as_unified_diff(prediction.snapshot.file(), &prediction.edits);
-            async move {
-                let organization_id = organization
-                    .map(|organization| organization.id.clone())
-                    .context("no organization selected")?;
-
-                client
-                    .cloud_client()
-                    .submit_edit_prediction_feedback(SubmitEditPredictionFeedbackBody {
-                        organization_id,
-                        request_id: prediction_id,
-                        rating: match rating {
-                            EditPredictionRating::Positive => "positive".to_string(),
-                            EditPredictionRating::Negative => "negative".to_string(),
-                        },
-                        inputs: inputs?,
-                        output,
-                        expected_output,
-                        feedback,
-                    })
-                    .await?;
-
-                anyhow::Ok(())
-            }
-        })
-        .detach_and_log_err(cx);
-
-        cx.notify();
     }
 }
 

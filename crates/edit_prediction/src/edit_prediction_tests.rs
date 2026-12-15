@@ -1397,15 +1397,6 @@ async fn test_empty_prediction(cx: &mut TestAppContext) {
                 .prediction_at(&buffer, None, &project, cx)
                 .is_none()
         );
-        let shown_predictions = ep_store.rateable_predictions().collect::<Vec<_>>();
-        assert_eq!(shown_predictions.len(), 1);
-        assert_eq!(shown_predictions[0].id.to_string(), id);
-        assert!(shown_predictions[0].edits.is_empty());
-        assert!(shown_predictions[0].editable_range.is_some());
-        assert!(matches!(
-            shown_predictions[0].trigger,
-            PredictEditsRequestTrigger::Explicit
-        ));
     });
 
     // prediction is reported as rejected
@@ -1489,11 +1480,6 @@ async fn test_interpolated_empty(cx: &mut TestAppContext) {
                 .prediction_at(&buffer, None, &project, cx)
                 .is_none()
         );
-        let shown_predictions = ep_store.rateable_predictions().collect::<Vec<_>>();
-        assert_eq!(shown_predictions.len(), 1);
-        assert_eq!(shown_predictions[0].id.to_string(), id);
-        assert!(shown_predictions[0].edits.is_empty());
-        assert!(shown_predictions[0].editable_range.is_some());
     });
 
     let (reject_request, _) = requests.reject.next().await.unwrap();
@@ -1563,7 +1549,6 @@ async fn test_interpolate_failed(cx: &mut TestAppContext) {
                 .prediction_at(&buffer, None, &project, cx)
                 .is_none()
         );
-        assert!(ep_store.rateable_predictions().next().is_none());
     });
 
     let (reject_request, _) = requests.reject.next().await.unwrap();
@@ -1782,11 +1767,6 @@ async fn test_current_preferred(cx: &mut TestAppContext) {
                 .0,
             first_id
         );
-        let shown_prediction_ids = ep_store
-            .rateable_predictions()
-            .map(|prediction| prediction.id.to_string())
-            .collect::<Vec<_>>();
-        assert!(shown_prediction_ids.is_empty());
     });
 
     // second is reported as rejected
