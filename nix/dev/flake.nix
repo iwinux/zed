@@ -2,10 +2,6 @@
   description = "Private inputs for development purposes. These are used by the top level flake in the `dev` partition, but do not appear in consumers' lock files.";
 
   inputs = {
-    corgi-src = {
-      url = "github:ConradIrwin/corgi/v0.1.107";
-      flake = false;
-    };
     treefmt-nix.url = "github:numtide/treefmt-nix";
   };
 

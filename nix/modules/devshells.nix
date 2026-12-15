@@ -9,7 +9,7 @@
       zed-editor = mkZed pkgs;
 
       # Fork: no docs tooling (mdBook, docs-preprocessor), a11y tooling, musl
-      # cross-compilation, corgi or build-timings wrapper. docs-preprocessor in
+      # cross-compilation or build-timings wrapper. docs-preprocessor in
       # particular is built from zed-editor's crane artifacts, which embed the
       # commit, so every new commit recompiled all dependencies on shell load.
       rustBin = inputs.rust-overlay.lib.mkRustBin { } pkgs;
