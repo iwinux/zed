@@ -1824,7 +1824,8 @@ mod tests {
                 });
             });
         });
-        for (policy, expected_prompts) in [("never", 0), ("ask", 1)] {
+        // Fork: Node is never downloaded, so no management attempt starts and nothing is asked.
+        for (policy, expected_prompts) in [("never", 0), ("ask", 0)] {
             let prompts = Rc::new(Cell::new(0));
             let store = cx.new(|_| {
                 let prompts = prompts.clone();
@@ -1841,7 +1842,7 @@ mod tests {
             let result =
                 ManagedResourceStore::acquire::<Npm>(&store, "node".into(), bill.clone(), &mut app)
                     .await;
-            assert!(matches!(result, Err(ResourceAccessError::Denied)));
+            assert!(result.is_err());
             assert_eq!(prompts.get(), expected_prompts);
         }
     }

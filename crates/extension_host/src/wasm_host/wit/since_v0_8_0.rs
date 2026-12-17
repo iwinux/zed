@@ -981,7 +981,8 @@ echo v22.0.0
         let rejected =
             nodejs::Host::npm_install_package(&mut state, "test-package".into(), "1.2.3".into())
                 .await;
-        assert!(rejected.is_err());
+        // Fork: a missing capability is an error the extension sees, not a host failure.
+        assert!(matches!(rejected, Ok(Err(_))));
         assert_eq!(approvals.get(), 0);
         state.capability_granter = CapabilityGranter::new(
             vec![
