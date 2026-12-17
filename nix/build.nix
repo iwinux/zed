@@ -270,14 +270,7 @@ let
         inherit src cargoLock;
       };
     };
-  cargoArtifacts = craneLib.buildDepsOnly (
-    builtins.removeAttrs commonArgs [ "src" ]
-    // {
-      dummySrc = craneLib.mkDummySrc {
-        inherit (commonArgs) src cargoLock;
-      };
-    }
-  );
+  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 in
 craneLib.buildPackage (
   lib.recursiveUpdate commonArgs {
