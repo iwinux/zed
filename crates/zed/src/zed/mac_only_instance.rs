@@ -27,11 +27,14 @@ fn address() -> SocketAddr {
     // 44338, 44438, and 44538 for the preview, stable, and nightly channels,
     // respectively. User 502 will use ports 44339, 44439, and 44539 for the preview,
     // stable, and nightly channels, respectively.
+    //
+    // Fork: the base is 400 above upstream's 43737, past its four channels, so that Zed Slim and
+    // an installed Zed don't take each other for an already running instance and quit.
     let port = match *release_channel::RELEASE_CHANNEL {
-        ReleaseChannel::Dev => 43737,
-        ReleaseChannel::Preview => 43737 + USER_BLOCK,
-        ReleaseChannel::Stable => 43737 + (2 * USER_BLOCK),
-        ReleaseChannel::Nightly => 43737 + (3 * USER_BLOCK),
+        ReleaseChannel::Dev => 44137,
+        ReleaseChannel::Preview => 44137 + USER_BLOCK,
+        ReleaseChannel::Stable => 44137 + (2 * USER_BLOCK),
+        ReleaseChannel::Nightly => 44137 + (3 * USER_BLOCK),
     };
     let uid = getuid().as_raw();
     // Ensure that the user ID is not too large to avoid overflow when
@@ -46,10 +49,10 @@ fn address() -> SocketAddr {
 
 fn instance_handshake() -> &'static str {
     match *release_channel::RELEASE_CHANNEL {
-        ReleaseChannel::Dev => "Zed Editor Dev Instance Running",
-        ReleaseChannel::Nightly => "Zed Editor Nightly Instance Running",
-        ReleaseChannel::Preview => "Zed Editor Preview Instance Running",
-        ReleaseChannel::Stable => "Zed Editor Stable Instance Running",
+        ReleaseChannel::Dev => "Zed Slim Dev Instance Running",
+        ReleaseChannel::Nightly => "Zed Slim Nightly Instance Running",
+        ReleaseChannel::Preview => "Zed Slim Preview Instance Running",
+        ReleaseChannel::Stable => "Zed Slim Stable Instance Running",
     }
 }
 
